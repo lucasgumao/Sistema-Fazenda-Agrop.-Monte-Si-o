@@ -919,22 +919,96 @@
   /* =========================================================
      9. MEDIÇÕES SALVAS
      ========================================================= */
-  const _hm = hudMeas;
-  hudMeas = function () { let h = _hm(); if (MS && MS.m.length >= 2) h += '<div class="bt"><button data-ma="save14" style="background:#1f7a52">💾 Salvar esta medida</button></div>'; return h; };
-  $('mhud').addEventListener('click', e => { const b = e.target.closest('[data-ma="save14"]'); if (!b) return; e.stopPropagation(); measSave(); }, true);
+  /* ---------- régua com fechamento: tocar no ponto inicial fecha a medida ---------- */
+  const _legs = legs;
+  legs = function (x) { const L = _legs(MS && MS.closed ? null : x); if (MS && MS.closed && MS.m.length >= 3) L.push(legOf(MS.m[MS.m.length - 1], MS.m[0])); return L; };
+  const nearFirst = (x, y) => { if (!MS || MS.closed || MS.m.length < 3) return false; const s = sp(MS.m[0].g[0], MS.m[0].g[1]); return Math.hypot(s[0] - x, s[1] - y) < 26; };
+  function measClose(on) { if (!MS) return; if (on && MS.m.length < 3) return toast('Marque pelo menos 3 pontos para fechar.'); MS.closed = !!on; MS.cand = null; MS.snap = null; hudUpd(1); draw(); if (on) toast('Medida fechada: perímetro e área prontos.'); }
+  measTap = function (x, y) {
+    if (!MS) return;
+    if (MS.closed) return toast('A medida está fechada. Toque em “Reabrir” ou “Nova”.');
+    if (nearFirst(x, y)) return measClose(true);
+    const m = MS.m;
+    if (m.length) { const l = sp(m[m.length - 1].g[0], m[m.length - 1].g[1]); if (Math.hypot(l[0] - x, l[1] - y) < 12) return; }
+    const s = snapAt(x, y);
+    m.push(s ? { g: s.g, sh: s.sh, e: s.e, t: s.t } : { g: ll(x, y) });
+    cdShow(m[m.length - 1].g); hudUpd(1); draw();
+  };
+  // painel compacto na parte de baixo do mapa: resultado em destaque + botões
+  let MORE = false;
+  hudMeas = function () {
+    if (MS.m.length < 3) MS.closed = false;
+    const m = MS.m, cl = !!MS.closed, B = (a, t, c) => '<button data-ma="' + a + '"' + (c ? ' class="' + c + '"' : '') + '>' + t + '</button>';
+    let q = '', hint = '', det = '';
+    if (!m.length) { q = 'Toque no mapa para marcar o <b class="gi">início</b>'; hint = 'Em uma linha ou contorno o ponto gruda e a medida segue o traçado.'; }
+    else if (m.length === 1) { q = MS.cand ? 'Até o cursor: <b>' + fmtD(legOf(m[0], MS.cand).len) + '</b>' : 'Marque o próximo ponto'; }
+    else {
+      const L = legs(), tot = L.reduce((a, l) => a + l.len, 0), sg = L.flatMap(l => { const o = []; for (let i = 1; i < l.p.length; i++) o.push(dist(l.p[i - 1], l.p[i])); return o; }), last = L[L.length - 1];
+      if (cl) { const poly = []; L.forEach((l, i) => l.p.forEach((z, j) => { if (j || !i) poly.push(z); })); q = 'Perímetro <b>' + fmtD(tot) + '</b> · Área <b class="gi">' + ha(pArea(poly)) + '</b>'; }
+      else { q = 'Distância <b>' + fmtD(tot) + '</b>'; hint = 'Reta <b class="gi">I</b> → <b class="ri">F</b>: ' + fmtD(dist(m[0].g, m[m.length - 1].g)) + (last.alt ? ' · outro sentido ' + fmtD(last.alt.len) : '') + (m.length >= 3 ? ' · toque no <b class="gi">I</b> para fechar' : ''); }
+      det = '<div class="mh">Lados (' + sg.length + '): ' + (sg.length <= 12 ? sg.map(x => fmt(x, 1)).join(' · ') + ' m' : 'veja no mapa') + '</div>';
+    }
+    const row1 = '<div class="mbx">' + B('undo', cl ? '↺ Reabrir' : '↶ Desfazer') + (!cl && m.length >= 3 ? B('close14', '⬠ Fechar', 'hi') : '') + (m.length >= 2 ? B('save14', '💾 Salvar', 'ok') : '') + B('more14', MORE ? '▾ Menos' : '⋯ Mais') + B('exit', '✕', 'x') + '</div>';
+    const row2 = MORE ? det + '<div class="mbx">' + (cl ? '' : B('gps', '📍 Minha posição') + B('coord', '⌨ Coordenadas') + B('sv', '★ Salvas')) + B('new', 'Nova medida') + '</div>' : '';
+    return '<div class="mq">' + q + '</div>' + (hint ? '<div class="mh">' + hint + '</div>' : '') + row1 + row2;
+  };
+  const _ms14 = measStart;
+  measStart = function () { MORE = false; _ms14(); if (MS) { $('mhud').classList.add('cmp'); hudUpd(1); toast('Régua: toque no mapa para medir.'); } };
+  $('mhud').addEventListener('click', e => {
+    const b = e.target.closest('[data-ma]'); if (!b || !MS) return;
+    const a = b.dataset.ma;
+    if (a === 'save14') { e.stopPropagation(); measSave(); }
+    else if (a === 'close14') { e.stopPropagation(); measClose(true); }
+    else if (a === 'undo' && MS.closed) { e.stopPropagation(); measClose(false); }
+    else if (a === 'more14') { e.stopPropagation(); MORE = !MORE; hudUpd(1); }
+    else if (a === 'new') { MS.closed = false; MORE = false; }
+  }, true);
+  // desenho da régua: início verde, fim vermelho, pontos do meio menores
+  const _dm = drawMeas;
+  drawMeas = function () {
+    if (!(mode === 'meas' && MS)) return _dm();
+    const keep = MS.m, cl = !!MS.closed, cd = cl ? null : (MS.m.length ? MS.cand : null);
+    ctx.save(); ctx.textAlign = 'center';
+    const L = legs(cd);
+    if (cl && L.length) { const poly = []; L.forEach((l, i) => l.p.forEach((q, j) => { if (j || !i) poly.push(q); })); path(poly); ctx.closePath(); ctx.fillStyle = 'rgba(0,229,255,.16)'; ctx.fill(); }
+    L.forEach((l, i) => {
+      const live = cd && i === L.length - 1;
+      if (l.alt && !cl) { ctx.setLineDash([6, 6]); ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 3; ctx.globalAlpha = .85; path(l.alt.p); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; lbl('outro sentido ' + fmtD(l.alt.len), midPt(l.alt.p), '#ffb74d', 0); }
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 7; path(l.p); ctx.stroke();
+      ctx.strokeStyle = live ? '#9be7ff' : '#00b8d4'; ctx.lineWidth = 4; path(l.p); ctx.stroke(); ctx.lineCap = 'butt';
+      if (l.p.length > 2) segL(l.p, 0, '#fff'); lbl(fmtD(l.len), midPt(l.p), '#00e5ff', l.p.length > 2 ? 18 : -4, 1);
+    });
+    if (!cl && L.length && (L.length > 1 || L[0].p.length > 2)) { const a = keep[0].g, b = (cd || keep[keep.length - 1]).g; ctx.setLineDash([2, 6]); ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 2.5; path([a, b]); ctx.stroke(); ctx.setLineDash([]); lbl('reta ' + fmtD(dist(a, b)), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], '#ffd54f', -22); }
+    const n = keep.length, hover = !cl && n >= 3 && MS.cand && (() => { const s = sp(keep[0].g[0], keep[0].g[1]), c = sp(MS.cand.g[0], MS.cand.g[1]); return Math.hypot(s[0] - c[0], s[1] - c[1]) < 26; })();
+    keep.forEach((m, i) => {
+      const s = sp(m.g[0], m.g[1]), first = i === 0, lastP = i === n - 1 && n > 1 && !cl;
+      if (first || lastP) {
+        if (first && (hover || (n >= 3 && !cl))) { ctx.beginPath(); ctx.arc(s[0], s[1], hover ? 20 : 16, 0, 7); ctx.strokeStyle = 'rgba(74,222,128,' + (hover ? '.95' : '.55') + ')'; ctx.lineWidth = 3; ctx.stroke(); }
+        ctx.beginPath(); ctx.arc(s[0], s[1], 11, 0, 7); ctx.fillStyle = first ? '#22c55e' : '#ef4444'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = '800 11px system-ui'; ctx.fillText(first ? 'I' : 'F', s[0], s[1] + 4);
+        if (first && hover) lbl('toque para fechar', [m.g[0], m.g[1]], '#4ade80', -26, 1);
+      } else {
+        ctx.beginPath(); ctx.arc(s[0], s[1], 7, 0, 7); ctx.fillStyle = m.sh ? '#00b8d4' : '#ffd54f'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+        ctx.fillStyle = '#000'; ctx.font = '700 9px system-ui'; ctx.fillText(i + 1, s[0], s[1] + 3);
+      }
+    });
+    if (MS.snap && !cl) { const s = sp(MS.snap.g[0], MS.snap.g[1]); ctx.beginPath(); ctx.arc(s[0], s[1], 12, 0, 7); ctx.lineWidth = 2.5; ctx.strokeStyle = '#ff9800'; ctx.stroke(); }
+    ctx.restore(); hudUpd(); if (!LXY && !LG) cdShow([V.lng, V.lat], 0, 1);
+  };
   async function measSave() {
     const L = legs(); if (!L.length) return toast('Marque ao menos 2 pontos.');
     const p = []; L.forEach((l, i) => l.p.forEach((q, j) => { if (i > 0 && j === 0) return; p.push([q[0], q[1]]); }));
-    const len = L.reduce((a, l) => a + l.len, 0), mk = MS.m.map(q => [q.g[0], q.g[1]]), area = mk.length >= 3 ? pArea(mk) : 0;
-    const r = await ask('Salvar medida (' + fmtD(len) + (area ? ' · ' + ha(area) : '') + ')', [{ k: 'n', l: 'Nome', v: 'Medida ' + (S.meas.length + 1) }, { k: 'obs', l: 'Observação', t: 1, v: '' }], 'Salvar');
+    const len = L.reduce((a, l) => a + l.len, 0), mk = MS.m.map(q => [q.g[0], q.g[1]]), closed = !!MS.closed, area = closed ? pArea(p) : 0;
+    const r = await ask('Salvar medida (' + (closed ? 'perímetro ' : '') + fmtD(len) + (area ? ' · ' + ha(area) : '') + ')', [{ k: 'n', l: 'Nome', v: 'Medida ' + (S.meas.length + 1) }, { k: 'obs', l: 'Observação', t: 1, v: '' }], 'Salvar');
     if (!r) return;
-    S.meas.push({ id: uid(), name: r.n.trim() || 'Medida', obs: r.obs, p, mk, len, area, date: Date.now() }); save(); render(); toast('Medida salva em Itens do mapa › Medições.');
+    S.meas.push({ id: uid(), name: r.n.trim() || 'Medida', obs: r.obs, p, mk, len, area, closed, date: Date.now() }); save(); render(); toast('Medida salva em Itens do mapa › Medições.');
   }
   function drawSavedMeas() {
     if (S.lay.me === false || !S.meas.length) return;
     ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     S.meas.forEach(x => {
       if (x.hide || x.p.length < 2) return;
+      if (x.closed) { path(x.p); ctx.closePath(); ctx.fillStyle = 'rgba(0,229,255,.14)'; ctx.fill(); }
       path(x.p); ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 5; ctx.stroke();
       ctx.setLineDash([8, 6]); path(x.p); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
       x.mk.forEach(q => { const s = sp(q[0], q[1]); ctx.beginPath(); ctx.arc(s[0], s[1], 5, 0, 7); ctx.fillStyle = '#00e5ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); });
@@ -944,13 +1018,13 @@
   }
   function renderMeas() {
     const L = $('lMe'); if (!L) return;
-    L.innerHTML = S.meas.map(x => '<div class="li"><span style="font-size:20px">📏</span><div class="t"><b>' + esc(x.name) + '</b><small>' + fmtD(x.len) + (x.area ? ' · área fechando ' + ha(x.area) : '') + ' · ' + new Date(x.date).toLocaleDateString('pt-BR') + (x.obs ? ' · ' + esc(x.obs) : '') + '</small></div><div class="acts"><button class="btn s" data-mev="' + x.id + '">Ver</button><button class="btn s" data-mer="' + x.id + '">Abrir na régua</button><button class="btn s" data-meh="' + x.id + '">' + (x.hide ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s" data-men="' + x.id + '">Nome</button><button class="btn s dn" data-mex="' + x.id + '">Excluir</button></div></div>').join('') || '<div class="empty">Nenhuma medição salva. Na régua, toque em “Salvar esta medida”.</div>';
+    L.innerHTML = S.meas.map(x => '<div class="li"><span style="font-size:20px">📏</span><div class="t"><b>' + esc(x.name) + '</b><small>' + fmtD(x.len) + (x.closed ? ' perímetro' : '') + (x.area ? ' · área ' + ha(x.area) : '') + ' · ' + new Date(x.date).toLocaleDateString('pt-BR') + (x.obs ? ' · ' + esc(x.obs) : '') + '</small></div><div class="acts"><button class="btn s" data-mev="' + x.id + '">Ver</button><button class="btn s" data-mer="' + x.id + '">Abrir na régua</button><button class="btn s" data-meh="' + x.id + '">' + (x.hide ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s" data-men="' + x.id + '">Nome</button><button class="btn s dn" data-mex="' + x.id + '">Excluir</button></div></div>').join('') || '<div class="empty">Nenhuma medição salva. Na régua, toque em “Salvar esta medida”.</div>';
   }
   document.body.addEventListener('click', async e => {
     const b = e.target.closest('[data-mev],[data-mer],[data-meh],[data-men],[data-mex]'); if (!b) return;
     const d = b.dataset, x = S.meas.find(q => q.id === (d.mev || d.mer || d.meh || d.men || d.mex)); if (!x) return;
     if (d.mev) fitPts(x.p);
-    if (d.mer) { measStart(); if (MS) { x.mk.forEach(g => MS.m.push({ g: g.slice() })); fitPts(x.p); hudUpd(1); draw(); } }
+    if (d.mer) { measStart(); if (MS) { x.mk.forEach(g => MS.m.push({ g: g.slice() })); MS.closed = !!x.closed && MS.m.length >= 3; fitPts(x.p); hudUpd(1); draw(); } }
     if (d.meh) { x.hide = !x.hide; save(); render(); }
     if (d.men) { const r = await ask('Renomear medida', [{ k: 'n', l: 'Nome', v: x.name }, { k: 'o', l: 'Observação', t: 1, v: x.obs || '' }]); if (r && r.n.trim()) { x.name = r.n.trim(); x.obs = r.o; save(); render(); } }
     if (d.mex && confirm('Excluir “' + x.name + '”?')) { UND = JSON.stringify(S); S.meas = S.meas.filter(q => q !== x); save(); render(); }
@@ -1039,7 +1113,7 @@
     $('mchip').classList.toggle('on', on); if (on) $('mcT').textContent = t;
     window.BANY = on ? 54 : 12;
     $('rRul').classList.toggle('on', mode === 'meas'); $('rLoc').classList.toggle('on', !!GPS.fol); $('rLoc').classList.toggle('live', GPS.id != null);
-    const rec = !!(T || RP), mh = $('mhud').style.display === 'block'; $('live').style.visibility = rec || mh ? 'hidden' : ''; $('coord').style.visibility = rec ? 'hidden' : '';
+    const rec = !!(T || RP), mh = $('mhud').style.display === 'block'; $('mhud').classList.toggle('cmp', mode === 'meas'); $('live').style.visibility = rec || mh ? 'hidden' : ''; $('coord').style.visibility = rec || mode === 'meas' ? 'hidden' : '';
     const busy = ['dbar', 'sbar', 'hud', 'rhud', 'rpl'].some(id => { const el = $(id); return el && el.offsetParent; }) || !!t;
     $('fabC').classList.toggle('hide', busy);
   }
@@ -1092,6 +1166,12 @@
 label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px;margin-top:8px}label.ck input{width:auto}
 .ico{display:inline-block;flex:none}.ico svg{width:100%;height:100%}.lico{display:flex}
 #hud .rec{gap:6px}#hud .hb{display:flex;gap:6px}#hud .hb button{background:#ffffff26;border:0;color:#fff;border-radius:8px;padding:8px 10px;font-weight:700}#hud #bStop{background:#ff5a4d}
+#mhud.cmp{top:auto!important;left:10px!important;right:10px!important;bottom:calc(10px + env(safe-area-inset-bottom,0px))!important;max-width:none!important;border-radius:14px;padding:10px 12px 12px}
+#mhud.cmp .mmin{display:none}#mhud.cmp.min>div{display:block}
+#mhud .mq{font-size:15px;line-height:1.3}#mhud .mq b{font-size:19px;color:#00e5ff}#mhud .mq b.gi,#mhud .mh b.gi{color:#4ade80}#mhud .mh b.ri{color:#f87171}
+#mhud .mh{font-size:12px;opacity:.85;margin-top:3px;line-height:1.35}#mhud .mh b{font-size:12px}
+#mhud .mbx{display:flex;gap:6px;margin-top:9px}#mhud .mbx button{flex:1;border:0;border-radius:10px;padding:10px 4px;background:#2a3f33;color:#fff;font-weight:700;font-size:13px;white-space:nowrap}
+#mhud .mbx button.hi{background:#16a34a}#mhud .mbx button.ok{background:#1f7a52}#mhud .mbx button.x{flex:0 0 42px;background:#ff5a4d}
 #hWarn{margin-top:6px;font-size:12px;color:#ffd54f;min-height:0}#hWarn:empty{display:none}
 #rpl{position:absolute;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:7;display:none;background:rgba(14,26,19,.95);color:#fff;border-radius:16px;padding:12px 14px;box-shadow:0 6px 18px #000a}
 #rpl.on{display:block}#rpl .rh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}#rpl .rh b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#rpl .rh button{border:0;background:#ffffff22;color:#fff;width:32px;height:32px;border-radius:16px}
@@ -1241,7 +1321,7 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
       act('✎', 'Editar', 'data-te="' + o.id + '"', 'pri'); act('▱', 'Editar forma', 'data-sh="t:' + o.id + '"'); act('⤢', 'Ver no mapa', 'data-tz="' + o.id + '"'); act(o.hide ? '👁' : '🙈', o.hide ? 'Mostrar' : 'Ocultar', 'data-th="' + o.id + '"'); act('🗑', 'Excluir', 'data-td="' + o.id + '"', 'dn');
     } else if (k === 'me') {
       g = midPt(o.p); icon = '<svg viewBox="0 0 40 40" width="40" height="40"><circle cx="20" cy="20" r="18" fill="#00838f" stroke="#fff" stroke-width="3"/><g transform="translate(8 8)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + UI.ruler + '</g></svg>'; sub = 'Medição salva';
-      row('Comprimento', fmtD(o.len)); if (o.area) row('Área (fechando)', ha(o.area)); row('Data', new Date(o.date).toLocaleDateString('pt-BR')); if (o.obs) row('Observação', esc(o.obs));
+      row(o.closed ? 'Perímetro' : 'Comprimento', fmtD(o.len)); if (o.area) row('Área', ha(o.area)); row('Data', new Date(o.date).toLocaleDateString('pt-BR')); if (o.obs) row('Observação', esc(o.obs));
       act('📏', 'Abrir na régua', 'data-mer="' + o.id + '"', 'pri'); act('✎', 'Renomear', 'data-men="' + o.id + '"'); act('⤢', 'Ver no mapa', 'data-mev="' + o.id + '"'); act(o.hide ? '👁' : '🙈', o.hide ? 'Mostrar' : 'Ocultar', 'data-meh="' + o.id + '"'); act('🗑', 'Excluir', 'data-mex="' + o.id + '"', 'dn');
     }
     act('⧉', 'Copiar coordenada', 'data-ia="copy"'); act('🧭', 'Como chegar', 'data-ia="nav"');
