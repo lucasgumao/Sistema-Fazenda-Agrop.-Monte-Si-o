@@ -3,6 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="theme-color" content="#17392a"><link rel="manifest" href="manifest.webmanifest"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <title>Gleba</title>
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png"><meta name="apple-mobile-web-app-title" content="Gleba"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
 :root{--ink:#14201a;--mut:#5d6b62;--ln:#dde2dc;--bg:#f5f6f3;--pn:#fff;--g:#17392a;--ac:#1f7a52;--ac2:#e8f3ec;--dn:#b3382c}
 @media(prefers-color-scheme:dark){:root{--ink:#e9efe9;--mut:#93a39a;--ln:#2c3a32;--bg:#101712;--pn:#16201a;--g:#0c1a12;--ac:#4fc08a;--ac2:#1d3326;--dn:#ef7b6e}}
@@ -83,7 +84,7 @@ body.printing #mapw{width:100%;height:auto;aspect-ratio:var(--ar);max-height:230
 </div>
 <div class="sec" id="s-trk">
 <h3>Nova operação</h3>
-<div class="row"><div><label>Serviço</label><select id="opType"><option value="arar">Aração</option><option value="gradear">Gradagem</option><option value="rocar">Roçada</option><option value="pulverizar">Pulverização</option><option value="adubar">Adubação</option></select></div>
+<div class="row"><div><label>Serviço</label><select id="opType"><option value="arar">Aração</option><option value="gradear">Gradagem</option><option value="rocar">Roçada</option><option value="pulverizar">Pulverização</option><option value="adubar">Adubação</option><option value="plantar">Plantio</option><option value="subsolar">Subsolagem</option><option value="colher">Colheita</option><option value="outro">Outro serviço</option></select></div>
 <div><label>Largura útil (m)</label><input id="wid" type="number" step="0.1" min="0.5" value="3"></div></div>
 <div class="row"><div><label>Implemento</label><input id="impl"></div><div><label>Operador</label><input id="oper"></div></div>
 <button class="btn pri big" id="bStart">Iniciar com GPS</button>
@@ -106,14 +107,14 @@ body.printing #mapw{width:100%;height:auto;aspect-ratio:var(--ar);max-height:230
 
 <script>
 const $=id=>document.getElementById(id),K='mapa_fazenda_v3';
-const COR={arar:'#e8892b',gradear:'#e5c317',rocar:'#43c463',pulverizar:'#3b9bff',adubar:'#c06cff'};
-const NOME={arar:'Aração',gradear:'Gradagem',rocar:'Roçada',pulverizar:'Pulverização',adubar:'Adubação'};
+const COR={arar:'#e8892b',gradear:'#e5c317',rocar:'#43c463',pulverizar:'#3b9bff',adubar:'#c06cff',plantar:'#ff6b8a',subsolar:'#a0522d',colher:'#ffb300',outro:'#90a4ae'};
+const NOME={arar:'Aração',gradear:'Gradagem',rocar:'Roçada',pulverizar:'Pulverização',adubar:'Adubação',plantar:'Plantio',subsolar:'Subsolagem',colher:'Colheita',outro:'Outro serviço'};
 const PT={camera:['#7c5cff','📷','Câmera'],interruptor:['#f2a900','💡','Interruptor'],bebedouro:['#1e90ff','💧','Bebedouro'],aspersor:['#00a6a6','🌀','Aspersor'],bomba:['#c0392b','⚙️','Bomba / registro'],porteira:['#8d6e63','🚪','Porteira'],cocho:['#a1887f','🥣','Cocho'],outro:['#607d8b','📍','Outro']};
 let WL=null,HV=null,TM=0;const KS={x:0,y:0};let S;try{S=JSON.parse(localStorage.getItem(K))}catch(e){}
 S=S||{};S.paddocks=S.paddocks||[];S.points=S.points||[];S.ops=S.ops||[];S.plan=S.plan||[];S.lines=S.lines||[];S.layers=S.layers&&S.layers.length?S.layers:[{id:'l0',name:'Fazenda',vis:1}];S.gastos=S.gastos||[];S.filt=S.filt||{};S.lay=S.lay||{};S.fm=S.fm||{};
-let svT;const save=()=>{clearTimeout(svT);svT=setTimeout(()=>{kv('readwrite',s=>s.put(JSON.stringify(S),'state')).then(()=>{try{localStorage.removeItem(K)}catch(e){}}).catch(()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch(e){toast('Erro ao salvar. Exporte um backup.')}})},250)};
+var LOADED=false,SVP=false;let svT;const save=()=>{if(!LOADED){SVP=true;return}clearTimeout(svT);svT=setTimeout(()=>{S._ts=Date.now();const J=JSON.stringify(S);(window.gBackup?gBackup(J).catch(()=>0):Promise.resolve()).then(()=>kv('readwrite',s=>s.put(J,'state'))).then(()=>{try{localStorage.removeItem(K)}catch(e){}}).catch(()=>{try{localStorage.setItem(K,J)}catch(e){toast('Erro ao salvar. Exporte um backup.')}})},250)};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,5);
-const fmt=(n,d=2)=>n.toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmt=(n,d=2)=>(+n||0).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d});
 const ha=m=>fmt(m/1e4)+' ha';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',3200)}
@@ -144,8 +145,8 @@ function paint(){pend=false;IK=Math.max(.4,Math.min(1.2,Math.pow(2,(V.z-17)*.45)
   for(let tx=Math.floor((c[0]-W/2/k)/256);tx<=Math.floor((c[0]+W/2/k)/256);tx++){const u=t.replace('{z}',zi).replace('{x}',((tx%n)+n)%n).replace('{y}',ty),im=tile(u);
    drawT(t,zi,tx,ty,im,(tx*256-c[0])*k+W/2,(ty*256-c[1])*k+H/2,256*k+.6)}}});
  drawDr();const m=mpp();ctx.lineCap='butt';ctx.lineJoin='round';
- S.ops.forEach(o=>{if(S.filt[o.type]===false||o.hide||S.lay.o===false)return;path(o.track);ctx.globalAlpha=.5;ctx.strokeStyle=COR[o.type];ctx.lineWidth=Math.max(2,o.width/m);ctx.stroke();ctx.globalAlpha=1});
- if(T&&T.pts.length){path(T.pts);ctx.globalAlpha=.55;ctx.strokeStyle=COR[T.type];ctx.lineWidth=Math.max(2,T.width/m);ctx.stroke();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}
+ if(window.drawOpsV14)drawOpsV14(m);else S.ops.forEach(o=>{if(S.filt[o.type]===false||o.hide||S.lay.o===false)return;path(o.track);ctx.globalAlpha=.5;ctx.strokeStyle=COR[o.type];ctx.lineWidth=Math.max(2,o.width/m);ctx.stroke();ctx.globalAlpha=1});
+ if(!window.drawOpsV14&&T&&T.pts.length){path(T.pts);ctx.globalAlpha=.55;ctx.strokeStyle=COR[T.type];ctx.lineWidth=Math.max(2,T.width/m);ctx.stroke();ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}
  ctx.font='600 13px system-ui';ctx.textAlign='center';
  sortL(S.paddocks).forEach(p=>{if(!vis(p)||!lOn(p)||(mode==='edit'&&edit.p===p))return;const c=p.c,col=p.color||'#ffffff';path(c,true);ctx.globalAlpha=.22;ctx.fillStyle=col;ctx.fill();ctx.globalAlpha=1;ctx.strokeStyle=col;ctx.lineWidth=p.kind==='e'?2:3;ctx.stroke();
   const a=c.reduce((s,q)=>[s[0]+q[0]/c.length,s[1]+q[1]/c.length],[0,0]),s=sp(a[0],a[1]);ctx.textAlign='center';ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;
@@ -154,14 +155,14 @@ function paint(){pend=false;IK=Math.max(.4,Math.min(1.2,Math.pow(2,(V.z-17)*.45)
   if(p.sDim)c.forEach((q,i)=>{const r=c[(i+1)%c.length],m=sp((q[0]+r[0])/2,(q[1]+r[1])/2);ctx.fillText(fmtD(dist(q,r)),m[0],m[1])});ctx.shadowBlur=0});
  if(S.lay.l!==false)sortL(S.lines).forEach(l=>{if(!lOn(l)||(mode==='edit'&&edit.p===l))return;path(l.c);ctx.strokeStyle=l.kind==='fio'?'#ffd400':'#2bb7ff';ctx.lineWidth=3;ctx.setLineDash(l.sub?[8,6]:[]);ctx.stroke();ctx.setLineDash([]);
   const a=sp(...l.c[Math.floor(l.c.length/2)]);ctx.font='600 '+Math.max(9,Math.round(12*IK))+'px system-ui';ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;ctx.fillText(l.name+' · '+fmt(l.c.reduce((t,q,i)=>i?t+dist(l.c[i-1],q):0,0),0)+' m',a[0],a[1]-8);ctx.shadowBlur=0});
- sortL(S.points).forEach(p=>{if(p.hide||!lOn(p)||S.lay.m===false||S.fm[p.type]===false)return;const s=sp(p.lng,p.lat),q=PT[p.type]||PT.outro;if(p.r){ctx.beginPath();ctx.arc(s[0],s[1],p.r/m,0,7);ctx.fillStyle='rgba(0,166,166,.15)';ctx.fill();ctx.strokeStyle='rgba(0,166,166,.6)';ctx.lineWidth=1;ctx.stroke()}ctx.beginPath();ctx.arc(s[0],s[1],(p.type==='aspersor'?6:15)*IK,0,7);ctx.fillStyle=q[0];ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.stroke();
+ if(window.drawPtsV14)drawPtsV14(m);else sortL(S.points).forEach(p=>{if(p.hide||!lOn(p)||S.lay.m===false||S.fm[p.type]===false)return;const s=sp(p.lng,p.lat),q=PT[p.type]||PT.outro;if(p.r){ctx.beginPath();ctx.arc(s[0],s[1],p.r/m,0,7);ctx.fillStyle='rgba(0,166,166,.15)';ctx.fill();ctx.strokeStyle='rgba(0,166,166,.6)';ctx.lineWidth=1;ctx.stroke()}ctx.beginPath();ctx.arc(s[0],s[1],(p.type==='aspersor'?6:15)*IK,0,7);ctx.fillStyle=q[0];ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.stroke();
   const asp=p.type==='aspersor';if(!asp||IK>1){ctx.font=Math.round(16*IK)+'px system-ui';ctx.fillStyle='#fff';ctx.fillText(q[1],s[0],s[1]+6*IK)}ctx.font='600 '+Math.max(9,Math.round(13*IK))+'px system-ui';ctx.shadowColor='#000';ctx.shadowBlur=4;if(!asp&&IK>.55)ctx.fillText(p.name,s[0],s[1]+32*IK);if(p.obs&&p.sObs&&IK>.7)ctx.fillText(p.obs,s[0],s[1]+48*IK);ctx.shadowBlur=0});
  drawRs();selDraw();drawMeas();
  const dr=mode==='edit'?edit.c:draft;
  if(dr.length){path(dr,mode==='edit'&&!edit.open);if(mode==='edit'&&!edit.open){ctx.fillStyle='rgba(255,255,255,.2)';ctx.fill()}ctx.strokeStyle='#fff';ctx.setLineDash([6,5]);ctx.lineWidth=2;ctx.stroke();ctx.setLineDash([]);
   dr.forEach((q,ix)=>{const s=sp(q[0],q[1]);ctx.beginPath();ctx.arc(s[0],s[1],mode==='edit'?10:5,0,7);ctx.fillStyle=mode==='edit'&&edit.sel===ix?'#ffd400':'#fff';ctx.fill();ctx.strokeStyle='#1f7a52';ctx.lineWidth=3;ctx.stroke()})}
  if(mode==='poly'&&draft.length&&HV){const a=sp(...draft[draft.length-1]),b=sp(HV[0],HV[1]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.strokeStyle='rgba(255,255,255,.6)';ctx.setLineDash([3,5]);ctx.lineWidth=1.5;ctx.stroke();ctx.setLineDash([])}
- if(me){const s=sp(me.lng,me.lat);if(me.acc){ctx.beginPath();ctx.arc(s[0],s[1],me.acc/m,0,7);ctx.fillStyle='rgba(47,128,255,.18)';ctx.fill()}ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.fillStyle='#2f80ff';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.stroke()}
+ if(me&&!window.ME_CUSTOM){const s=sp(me.lng,me.lat);if(me.acc){ctx.beginPath();ctx.arc(s[0],s[1],me.acc/m,0,7);ctx.fillStyle='rgba(47,128,255,.18)';ctx.fill()}ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.fillStyle='#2f80ff';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.stroke()}
  let d=[1,2,5,10,20,50,100,200,500,1000,2000,5000].find(x=>x/m>=70)||5000,px=d/m;ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;ctx.textAlign='left';ctx.fillText(d>=1000?d/1000+' km':d+' m',12,H-(T?96:30));ctx.fillRect(12,H-(T?90:24),px,3);ctx.shadowBlur=0}
 function zoomAt(x,y,nz){const g=ll(x,y);V.z=Math.min(maxZ(),Math.max(2,nz));const c=wp(g[0],g[1]),r=unp(c[0]-(x-W/2),c[1]-(y-H/2));V.lng=r[0];V.lat=r[1];draw()}
 const P=new Map();let G=null;
@@ -566,7 +567,10 @@ document.body.addEventListener('click',async e=>{const d=e.target.closest('[data
  save();render()});
 const _r4=render;render=function(){ns();_r4();rlists();updWarn()};
 ['gesturestart','gesturechange'].forEach(t=>document.addEventListener(t,e=>e.preventDefault()));
-Promise.race([kv('readonly',s=>s.get('state')),new Promise((_,no)=>setTimeout(()=>no(new Error('t')),3500))]).then(j=>{if(j&&!localStorage.getItem(K)){S=JSON.parse(j);ns();NZ=S.nz||NZ}else{ns();save()}pvUI();applyProv();render();fit()}).catch(()=>{ns();pvUI();render()});
+/* v14: carregamento seguro. Antes, se o banco demorasse mais de 3,5 s o app abria VAZIO e o próximo salvamento apagava tudo. */
+(function gLoad(n){if(n===1)toast('Carregando seus dados…');Promise.race([kv('readonly',s=>s.get('state')),new Promise((_,no)=>setTimeout(()=>no(new Error('t')),8000))]).then(j=>{let ls=null,ib=null;try{ls=JSON.parse(localStorage.getItem(K)||'null')}catch(e){}try{ib=j?JSON.parse(j):null}catch(e){}
+ const pick=ib&&ls?((ls._ts==null||ls._ts>=(ib._ts||0))?ls:ib):(ib||ls);if(pick)S=pick;ns();NZ=S.nz||NZ;LOADED=true;window._lastJ=j||null;try{window.dispatchEvent(new Event('gleba:loaded'))}catch(e){}if(SVP||(ls&&pick===ls))save();pvUI();applyProv();render();fit()})
+ .catch(()=>{if(n<6){setTimeout(()=>gLoad(n+1),1500);return}ns();pvUI();render();toast('⚠ Não consegui ler os dados salvos. Para proteger seus itens, nada será gravado. Feche e abra o app de novo.')})})(0);
 setTimeout(()=>{if(navigator.onLine&&![...cache.values()].some(i=>i.ok))toast('As imagens do mapa não carregaram. Teste o botão “Mapa” (ruas), feche outras abas do app e recarregue. Se persistir, a rede pode estar bloqueando server.arcgisonline.com.')},9000);
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 
@@ -616,8 +620,8 @@ function drawRs(){ctx.save();ctx.textAlign='center';ctx.font='600 13px system-ui
  ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;const sd=(c,cl)=>{for(let i=0;i<(cl?c.length:c.length-1);i++){const q=c[i],r=c[(i+1)%c.length],mm=sp((q[0]+r[0])/2,(q[1]+r[1])/2);ctx.fillText(fmtD(dist(q,r)),mm[0],mm[1])}};
  if(S.dimAll){S.paddocks.forEach(p=>{if(vis(p)&&lOn(p))sd(p.c,1)});S.lines.forEach(l=>{if(lOn(l)&&S.lay.l!==false)sd(l.c,0)});S.restr.forEach(r=>{if(rOn(r))sd(r.c,!r.line)});S.terras.forEach(t=>{if(!t.hide&&lOn(t))sd(t.c,1)})}
  
- if(NOD&&V.z>15.5){const t='⚠ Detecção automática indisponível: se vir texto cinza, baixe o Limite de zoom';ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';ctx.fillRect(W/2-w/2,44,w,26);ctx.fillStyle='#ff8a80';ctx.fillText(t,W/2,61)}
- if(ZL&&V.z>ZL+.05&&!(S.drones&&S.drones.length)){const t='🔍 Ampliado: a foto real vai até o zoom '+ZL;ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';ctx.fillRect(W/2-w/2,12,w,26);ctx.fillStyle='#ffd54f';ctx.fillText(t,W/2,29)}
+ if(NOD&&V.z>15.5){const t='⚠ Detecção automática indisponível: se vir texto cinza, baixe o Limite de zoom';ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';const by2=(window.BANY||12)+32;ctx.fillRect(W/2-w/2,by2,w,26);ctx.fillStyle='#ff8a80';ctx.fillText(t,W/2,by2+17)}
+ if(ZL&&V.z>ZL+.05&&!(S.drones&&S.drones.length)){const t='🔍 Ampliado: a foto real vai até o zoom '+ZL;ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';const by=window.BANY||12;ctx.fillRect(W/2-w/2,by,w,26);ctx.fillStyle='#ffd54f';ctx.fillText(t,W/2,by+17)}
  ctx.restore()}
 
 /* imagem de drone */
@@ -1037,7 +1041,7 @@ const _rd2=render;render=function(){_rd2();renderPts();renderRt()};
 
 /* --- desenhos extras sobre o mapa: percursos e leque da bússola --- */
 const _pt0=paint;paint=function(){_pt0();try{const R=(S.routes||[]).filter(r=>!r.hide).map(r=>r.c);if(RT&&RT.p.length>1)R.push(RT.p);ctx.lineCap='round';ctx.lineJoin='round';R.forEach(c=>{path(c);ctx.strokeStyle='#fff';ctx.lineWidth=7;ctx.stroke();path(c);ctx.strokeStyle='#fc4c02';ctx.lineWidth=4;ctx.stroke()});ctx.lineCap='butt';
- const h=hdgNow();if(me&&h!=null){const s=sp(me.lng,me.lat),a=(h-90)*Math.PI/180;ctx.beginPath();ctx.moveTo(s[0],s[1]);ctx.arc(s[0],s[1],38,a-.5,a+.5);ctx.closePath();ctx.fillStyle='rgba(47,128,255,.35)';ctx.fill();ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.fillStyle='#2f80ff';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.stroke()}}catch(e){}};
+ const h=hdgNow();if(me&&h!=null&&!window.ME_CUSTOM){const s=sp(me.lng,me.lat),a=(h-90)*Math.PI/180;ctx.beginPath();ctx.moveTo(s[0],s[1]);ctx.arc(s[0],s[1],38,a-.5,a+.5);ctx.closePath();ctx.fillStyle='rgba(47,128,255,.35)';ctx.fill();ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.fillStyle='#2f80ff';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.stroke()}}catch(e){}};
 
 /* --- menu lateral reorganizado e recolhível --- */
 function orgMenu(){const sec=$('s-map'),N=[...sec.children],gr=(t,o)=>{const d=document.createElement('details');d.className='grp';if(o)d.open=true;d.innerHTML='<summary>'+t+'</summary><div class="gb"></div>';return d};
@@ -1058,4 +1062,7 @@ document.querySelector('.tabs').insertAdjacentHTML('beforeend','<button id="bShe
 function sheet(n){document.body.classList.toggle('sh-sm',n===0);$('bSheet').textContent=n===0?'▴':'▾';window._sh=n;setTimeout(resize,30)}
 $('bSheet').onclick=e=>{e.stopPropagation();sheet(window._sh===0?1:0)};
 document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('button[data-t]');if(!b)return;if(b.classList.contains('on'))sheet(window._sh===0?1:0);else if(window._sh===0)sheet(1)},true);
-</script></body></html>
+</script>
+<script src="gleba-icons.js"></script>
+<script src="gleba-v14.js"></script>
+</body></html>
