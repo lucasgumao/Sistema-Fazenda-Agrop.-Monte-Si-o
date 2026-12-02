@@ -37,6 +37,47 @@ var GLYPH = {
   drone: '<g fill="none" stroke="#fff" stroke-width="1.7"><circle cx="5.5" cy="5.5" r="3.4"/><circle cx="18.5" cy="5.5" r="3.4"/><circle cx="5.5" cy="18.5" r="3.4"/><circle cx="18.5" cy="18.5" r="3.4"/></g><path d="M5.5 5.5l13 13M18.5 5.5l-13 13" stroke="#fff" stroke-width="2.2"/><rect x="9" y="9" width="6" height="6" rx="1.6"/>'
 };
 
+
+/* ---------- áreas (piquetes) e estruturas ---------- */
+Object.assign(GLYPH, {
+  pasto: '<g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M5 20c0-5 .8-8 2.6-11M8.5 20c0-4 1.6-7 4.5-9.4M12 20c0-6-1-10-3.2-14.2M12.5 20c0-5 2.2-9 5.6-12M16.5 20c0-3 1.2-6 3.6-8.2M3 20.6h18"/></g>',
+  milho: '<path d="M12 2.6c2.6 0 4.1 3.6 4.1 8.2s-1.5 8.1-4.1 8.1-4.1-3.5-4.1-8.1S9.4 2.6 12 2.6z"/><g stroke="#BG" stroke-width="1.1"><path d="M12 3.6v14.6M9.6 7h4.8M8.9 10.2h6.2M8.9 13.4h6.2M9.6 16.4h4.8"/></g><path d="M8.6 13.6c-2.2 1-3.8 3.7-3.8 7.6 2.2-.3 4.9-1.7 6.6-4.4zM15.4 13.6c2.2 1 3.8 3.7 3.8 7.6-2.2-.3-4.9-1.7-6.6-4.4z"/>',
+  soja: '<path d="M4.4 19.6c1-7.6 6.4-12.8 15.2-14-1 7.6-6.4 12.8-15.2 14z"/><circle cx="9.2" cy="15" r="1.7" fill="#BG"/><circle cx="12.3" cy="11.9" r="1.7" fill="#BG"/><circle cx="15.4" cy="8.8" r="1.7" fill="#BG"/><path d="M4.4 19.6L2.6 21.4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>',
+  cana: '<rect x="5" y="5" width="2.6" height="16.5" rx="1"/><rect x="10.7" y="2.5" width="2.6" height="19" rx="1"/><rect x="16.4" y="6" width="2.6" height="15.5" rx="1"/><g stroke="#BG" stroke-width="1.1"><path d="M5 10h2.6M5 15.5h2.6M10.7 7.5h2.6M10.7 13h2.6M10.7 18h2.6M16.4 11h2.6M16.4 16h2.6"/></g><path d="M7.6 9c2-1.5 2.6-3.6 2.4-6M13.3 12c2.4-.6 4-2.4 4.6-5" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>',
+  cafe: '<ellipse cx="12" cy="12" rx="6.2" ry="8.8" transform="rotate(32 12 12)"/><path d="M8.6 5.6c3.4 2.8 2.2 9.6 6.8 12.8" fill="none" stroke="#BG" stroke-width="1.7" stroke-linecap="round"/>',
+  horta: '<path d="M12 21.2v-8.6" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M12 13.4C12 9 9 6 3.8 6c0 4.4 3 7.4 8.2 7.4zM12 11.2c0-4.4 3-7.6 8.2-7.6 0 4.4-3 7.6-8.2 7.6z"/><path d="M5 21.2h14" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
+  mata: '<circle cx="8" cy="10.5" r="4.6"/><circle cx="15.6" cy="8.6" r="5.4"/><rect x="7" y="13" width="2" height="8" rx=".5"/><rect x="14.6" y="12" width="2" height="9" rx=".5"/><rect x="3.5" y="20.2" width="17" height="1.6" rx=".8"/>',
+  corte: '<path d="M3.4 4.6c.2 3 2.2 4.7 4.6 5.1V15c0 3.6 1.9 6.3 4 6.3s4-2.7 4-6.3V9.7c2.4-.4 4.4-2.1 4.6-5.1-1.3 1.4-3.2 2.1-5.3 2.1H8.7c-2.1 0-4-.7-5.3-2.1z"/><circle cx="9.7" cy="11.8" r="1.05" fill="#BG"/><circle cx="14.3" cy="11.8" r="1.05" fill="#BG"/><ellipse cx="12" cy="17.6" rx="2.6" ry="1.9" fill="#BG"/><circle cx="11" cy="17.6" r=".55"/><circle cx="13" cy="17.6" r=".55"/>',
+  leite: '<rect x="7" y="2.8" width="10" height="2.6" rx="1"/><path d="M8.2 5.4h7.6v2.2l1.8 2.4v10a1.6 1.6 0 0 1-1.6 1.6H8a1.6 1.6 0 0 1-1.6-1.6V10l1.8-2.4z"/><rect x="6.4" y="12.2" width="11.2" height="3" fill="#BG"/><path d="M12 13.2l-.9 1.2a.9.9 0 1 0 1.8 0z"/>',
+  ovelha: '<circle cx="8.6" cy="11.4" r="3.9"/><circle cx="12.6" cy="9.8" r="4.2"/><circle cx="15.6" cy="12.6" r="3.6"/><circle cx="10.6" cy="14.4" r="3.8"/><circle cx="14.4" cy="15" r="3.4"/><ellipse cx="19.4" cy="10" rx="2.6" ry="3.2"/><path d="M17.6 8.2l-1.6-1.4" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><circle cx="20.1" cy="9.4" r=".7" fill="#BG"/><rect x="9" y="17" width="1.8" height="4.6" rx=".6"/><rect x="14.2" y="17" width="1.8" height="4.6" rx=".6"/>',
+  curral: '<rect x="2.6" y="6.5" width="2.6" height="15" rx=".7"/><rect x="10.7" y="6.5" width="2.6" height="15" rx=".7"/><rect x="18.8" y="6.5" width="2.6" height="15" rx=".7"/><rect x="2.6" y="9.4" width="18.8" height="2.4" rx=".6"/><rect x="2.6" y="15" width="18.8" height="2.4" rx=".6"/>',
+  casa: '<path d="M12 3.2l9.4 8v10.3h-6.6v-6.2H9.2v6.2H2.6V11.2z"/><rect x="16.2" y="4.2" width="2.4" height="4.2"/>',
+  aprisco: '<path d="M2.6 10.4L12 4l9.4 6.4V21.5H2.6z"/><rect x="8.4" y="12.6" width="7.2" height="8.9" fill="#BG"/><path d="M8.4 12.6l7.2 8.9M15.6 12.6l-7.2 8.9" stroke="#fff" stroke-width="1.4"/><rect x="10.6" y="7.4" width="2.8" height="2.6" fill="#BG"/>',
+  galpao: '<path d="M2.4 11.6C2.4 7.2 6.7 4 12 4s9.6 3.2 9.6 7.6v9.9H2.4z"/><rect x="7" y="12.6" width="10" height="8.9" fill="#BG"/><g stroke="#fff" stroke-width="1"><path d="M7 15h10M7 17.4h10M7 19.8h10"/></g>',
+  silo: '<path d="M6.6 8a5.4 4.6 0 0 1 10.8 0v13.5H6.6z"/><g stroke="#BG" stroke-width="1.1"><path d="M6.6 11h10.8M6.6 15h10.8M6.6 19h10.8"/></g><path d="M12 3.4V2" stroke="#fff" stroke-width="1.6"/>',
+  galinheiro: '<path d="M12 2.8c3.6 0 6.4 6.2 6.4 10.6a6.4 6.4 0 0 1-12.8 0C5.6 9 8.4 2.8 12 2.8z"/><path d="M9.4 9.6c.6-1.4 1.4-2.4 2.4-3" fill="none" stroke="#BG" stroke-width="1.3" stroke-linecap="round"/>',
+  pocilga: '<circle cx="12" cy="13" r="7.8"/><path d="M5.4 8.6L4 3.6l5 2.2zM18.6 8.6L20 3.6 15 5.8z"/><ellipse cx="12" cy="15.4" rx="3.6" ry="2.6" fill="#BG"/><circle cx="10.7" cy="15.4" r=".8"/><circle cx="13.3" cy="15.4" r=".8"/><circle cx="9" cy="10.6" r="1" fill="#BG"/><circle cx="15" cy="10.6" r="1" fill="#BG"/>',
+  maquinas: '<path d="M2 21.5V9.5L12 3.5l10 6v12h-3.4v-8.4H5.4v8.4z"/><rect x="6.8" y="16.6" width="2.6" height="4.9" rx=".4"/><circle cx="14.2" cy="18.6" r="2.9"/><circle cx="14.2" cy="18.6" r="1.1" fill="#BG"/><rect x="6.8" y="14.4" width="8" height="2.6" rx=".5"/>',
+  deposito: '<rect x="3" y="11.6" width="8.4" height="8.4" rx="1"/><rect x="12.6" y="11.6" width="8.4" height="8.4" rx="1"/><rect x="7.8" y="3.4" width="8.4" height="8" rx="1"/><g stroke="#BG" stroke-width="1.1"><path d="M3 15.8h8.4M12.6 15.8h8.4M7.8 7.4h8.4"/></g>',
+  acude: '<g fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 8.5c2.4-2 4.7-2 7 0s4.7 2 7 0 4.7-2 5 0"/><path d="M2.5 13.5c2.4-2 4.7-2 7 0s4.7 2 7 0 4.7-2 5 0"/><path d="M2.5 18.5c2.4-2 4.7-2 7 0s4.7 2 7 0 4.7-2 5 0"/></g>',
+  estr: '<rect x="4" y="3" width="16" height="18.5" rx="1.4"/><g fill="#BG"><rect x="7" y="6" width="3.6" height="3"/><rect x="13.4" y="6" width="3.6" height="3"/><rect x="7" y="11" width="3.6" height="3"/><rect x="13.4" y="11" width="3.6" height="3"/><rect x="10.2" y="16" width="3.6" height="5.5"/></g>'
+});
+/* uso da área: [nome, glifo, cor da categoria]. A cor segue a lógica: pasto verde, lavoura âmbar, animais marrom, edificação cinza-azulado, água azul */
+var AREA_CAT = { pasto: '#3c9a4a', lavoura: '#c99200', horta: '#5fae4f', animal: '#8d5a3c', mata: '#2e6b3a', edif: '#546e7a', agua: '#1e88e5', outro: '#607d8b' };
+var AREA = {
+  pasto: ['Pastagem', 'pasto', AREA_CAT.pasto], milho: ['Milho', 'milho', AREA_CAT.lavoura], soja: ['Soja / feijão', 'soja', AREA_CAT.lavoura],
+  cana: ['Cana', 'cana', AREA_CAT.lavoura], cafe: ['Café', 'cafe', AREA_CAT.lavoura], horta: ['Horta', 'horta', AREA_CAT.horta],
+  corte: ['Gado de corte', 'corte', AREA_CAT.animal], leite: ['Gado de leite', 'leite', AREA_CAT.animal], ovelha: ['Ovinos', 'ovelha', AREA_CAT.animal],
+  cavalo: ['Cavalos', 'cavalo', AREA_CAT.animal], mata: ['Mata / reserva', 'mata', AREA_CAT.mata], outro: ['Outro', 'outro', AREA_CAT.outro],
+  curral: ['Curral', 'curral', AREA_CAT.animal], aprisco: ['Aprisco / estábulo', 'aprisco', AREA_CAT.animal], galinheiro: ['Galinheiro', 'galinheiro', AREA_CAT.animal],
+  pocilga: ['Pocilga', 'pocilga', AREA_CAT.animal], casa: ['Casa', 'casa', AREA_CAT.edif], galpao: ['Galpão', 'galpao', AREA_CAT.edif],
+  maquinas: ['Garagem de máquinas', 'maquinas', AREA_CAT.edif], deposito: ['Depósito', 'deposito', AREA_CAT.edif], silo: ['Silo', 'silo', AREA_CAT.edif],
+  acude: ['Açude / represa', 'acude', AREA_CAT.agua], estr: ['Outra estrutura', 'estr', AREA_CAT.edif]
+};
+var AREA_K = { p: ['pasto', 'milho', 'soja', 'cana', 'cafe', 'horta', 'corte', 'leite', 'ovelha', 'cavalo', 'mata', 'outro'], e: ['curral', 'aprisco', 'galinheiro', 'pocilga', 'casa', 'galpao', 'maquinas', 'deposito', 'silo', 'acude', 'estr'] };
+/* importância dos marcadores: 1 = sempre visível de longe, 3 = só de perto */
+var MK_PRI = { atencao: 1, poco: 1, combustivel: 1, porteira: 2, bebedouro: 2, cocho: 2, saleiro: 2, caixa: 2, bomba: 2, energia: 2, solar: 2, ponte: 2, antena: 3, camera: 3, interruptor: 3, arvore: 3, outro: 3, aspersor: 3 };
+
 /* tipos de marcador: [cor, glifo, nome] */
 var MK = {
   camera: ['#7c5cff', 'camera', 'Câmera'],
@@ -73,7 +114,8 @@ function glyphSvg(key, color, kind, flip) {
   var g = (GLYPH[key] || GLYPH.outro).replace(/#BG/g, color);
   if (flip) g = '<g transform="translate(24 0) scale(-1 1)">' + g + '</g>';
   if (kind === 'pin') return '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="52" viewBox="0 0 40 52"><path d="M20 50.5C20 50.5 3 31.5 3 19.5a17 17 0 0 1 34 0c0 12-17 31-17 31z" fill="' + color + '" stroke="#fff" stroke-width="3"/><g transform="translate(8.4 8) scale(.97)" fill="#fff">' + g + '</g></svg>';
+  if (kind === 'tile') return '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="2" y="2" width="36" height="36" rx="10" fill="' + color + '" stroke="#fff" stroke-width="3"/><g transform="translate(7.4 7.4) scale(1.05)" fill="#fff">' + g + '</g></svg>';
   if (kind === 'badge') return '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="' + color + '" stroke="#fff" stroke-width="3"/><g transform="translate(7.4 7.4) scale(1.05)" fill="#fff">' + g + '</g></svg>';
   return '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#fff">' + g + '</svg>';
 }
-if (typeof module !== 'undefined') module.exports = { GLYPH: GLYPH, MK: MK, ME_ICONS: ME_ICONS, glyphSvg: glyphSvg };
+if (typeof module !== 'undefined') module.exports = { GLYPH: GLYPH, MK: MK, AREA: AREA, ME_ICONS: ME_ICONS, glyphSvg: glyphSvg };
