@@ -1,0 +1,972 @@
+/* =====================================================================
+   Gleba v14
+   - backups automáticos e proteção contra perda de dados
+   - GPS único e filtrado (menos pedidos de permissão, sem saltos ao voltar do segundo plano)
+   - gravação do trator com trechos separados, pausa, área efetiva x total
+   - trajeto mais escuro onde o implemento passou mais de uma vez, cor personalizável
+   - implementos salvos com medidas
+   - replay da atividade (play / pause / stop) com estatísticas
+   - marcadores com ícones vetoriais e escolha do tipo ao criar
+   - ícone de "minha posição" personalizável
+   - nova organização das ferramentas
+   - medições salvas
+   Este arquivo roda depois do script principal do index.html e usa as funções dele.
+   ===================================================================== */
+(function () {
+  if (typeof S === 'undefined') return;
+
+  /* ---------------- utilidades ---------------- */
+  const css = t => document.head.insertAdjacentHTML('beforeend', '<style>' + t + '</style>');
+  const qa = (s, r) => [...(r || document).querySelectorAll(s)];
+  const nItems = o => ['paddocks', 'points', 'lines', 'restr', 'terras', 'ops', 'routes', 'gastos', 'meas', 'coords'].reduce((a, k) => a + ((o && o[k]) || []).length, 0);
+  const n2 = v => parseFloat(String(v == null ? '' : v).replace(',', '.'));
+  function fmtDur(ms) { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); }
+  function bearing(a, b) { const q = LOC(a[0], a[1])(b[0], b[1]); return (Math.atan2(q[0], q[1]) * 180 / Math.PI + 360) % 360; }
+
+  const _ns = ns;
+  ns = function () { _ns(); S.meas = S.meas || []; S.impls = S.impls || []; };
+  ns();
+
+  /* =========================================================
+     1. PROTEÇÃO DOS DADOS: backups automáticos
+     ========================================================= */
+  const BK_MAX = 12;
+  let lastBk = 0;
+  window._lastN = null;
+  // chamada pelo save() do index.html antes de gravar. Guarda o estado ANTERIOR quando:
+  // passaram 10 min desde o último backup, ou a quantidade de itens caiu muito de uma vez.
+  window.gBackup = function (J) {
+    const prev = window._lastJ, a = window._lastN, b = nItems(S);
+    window._lastJ = J; window._lastN = b;
+    if (!prev) return Promise.resolve();
+    const drop = a != null && a >= 5 && b < a * 0.6, now = Date.now();
+    if (!drop && now - lastBk < 10 * 60e3) return Promise.resolve();
+    lastBk = now;
+    return kv('readwrite', s => s.put(prev, 'bk:' + now)).then(pruneBk);
+  };
+  function bkKeys() { return kv('readonly', s => s.getAllKeys()).then(ks => (ks || []).filter(k => String(k).startsWith('bk:')).sort()); }
+  function pruneBk() { return bkKeys().then(ks => Promise.all(ks.slice(0, Math.max(0, ks.length - BK_MAX)).map(k => kv('readwrite', s => s.delete(k))))).catch(() => 0); }
+  async function bkRestore() {
+    let ks = [];
+    try { ks = (await bkKeys()).reverse(); } catch (e) { return toast('Não consegui ler os backups.'); }
+    if (!ks.length) return toast('Ainda não há backups automáticos. Eles são criados enquanto você usa o app.');
+    const opts = [];
+    for (const k of ks) {
+      let n = '?';
+      try { n = nItems(JSON.parse(await kv('readonly', s => s.get(k)))); } catch (e) { }
+      opts.push([k, new Date(+k.slice(3)).toLocaleString('pt-BR') + ' · ' + n + ' itens']);
+    }
+    const r = await ask('Restaurar backup automático', [{ k: 'k', l: 'Escolha o momento (agora: ' + nItems(S) + ' itens)', s: opts }], 'Restaurar');
+    if (!r || !confirm('Substituir os dados atuais por este backup? O estado atual também fica guardado como backup.')) return;
+    try {
+      const j = await kv('readonly', s => s.get(r.k));
+      await kv('readwrite', s => s.put(JSON.stringify(S), 'bk:' + Date.now()));
+      S = JSON.parse(j); ns(); save(); render(); fit(); toast('Backup restaurado.');
+    } catch (e) { toast('Não consegui restaurar esse backup.'); }
+  }
+  function onLoaded() {
+    ns();
+    window._lastN = nItems(S);
+    // um backup do estado carregado, no máximo a cada 12 h
+    bkKeys().then(ks => {
+      const last = ks.length ? +ks[ks.length - 1].slice(3) : 0;
+      if (window._lastJ && Date.now() - last > 12 * 36e5) return kv('readwrite', s => s.put(window._lastJ, 'bk:' + Date.now())).then(pruneBk);
+    }).catch(() => 0);
+    recRecover();
+    gpsAuto();
+    render();
+  }
+
+  /* =========================================================
+     2. GPS: um só "ouvinte", filtrado
+     ========================================================= */
+  GPS.resumeAt = Date.now();
+  gpsFix = function (p) {
+    const c = p.coords, now = Date.now(), t = p.timestamp || now, acc = c.accuracy > 0 ? c.accuracy : 99;
+    if (now - t > 10000) return;                       // posição antiga (cache do aparelho)
+    if (GPS.resumeAt && t < GPS.resumeAt - 500) return; // gerada antes de voltar ao app
+    GPS.accRaw = acc;
+    const fresh = !GPS.kf || now - GPS.resumeAt < 15000, lim = fresh ? Math.min(MAXA, 25) : MAXA;
+    if (acc > lim) { GPS.warn = fresh ? 'aguardando sinal bom de GPS' : 'sinal fraco, aguardando'; liveUpd(); return; }
+    GPS.warn = '';
+    const raw = [c.longitude, c.latitude];
+    let k = GPS.kf;
+    if (k) {
+      const dt = Math.max(.3, (t - k.t) / 1000);
+      if (dist([k.lng, k.lat], raw) > acc * 2.5 + 14 * dt + 25) { if (++GPS.jump < 4) { liveUpd(); return; } k = GPS.kf = null; }
+      else GPS.jump = 0;
+    }
+    if (!k) { k = GPS.kf = { lng: raw[0], lat: raw[1], v: acc * acc, t }; GPS.jump = 0; }
+    else { const dt = Math.max(.3, (t - k.t) / 1000); k.v += dt * 9; const g = k.v / (k.v + acc * acc); k.lng += g * (raw[0] - k.lng); k.lat += g * (raw[1] - k.lat); k.v *= 1 - g; k.t = t; }
+    let spd = c.speed, hdg = c.heading;
+    const pv = GPS.pv, dpv = pv ? dist([pv.lng, pv.lat], raw) : 0;
+    if ((spd == null || isNaN(spd)) && pv) { const dt = (t - pv.t) / 1000; spd = dt > .5 ? dpv / dt : null; }
+    if ((hdg == null || isNaN(hdg) || hdg < 0) && pv && dpv > 3) hdg = bearing([pv.lng, pv.lat], raw);
+    if (!pv || dpv > 3 || t - pv.t > 5000) GPS.pv = { lng: raw[0], lat: raw[1], t };
+    if (hdg != null && !isNaN(hdg) && spd > .8) GPS.lastH = hdg;
+    me = { lng: k.lng, lat: k.lat, acc: Math.max(3, Math.min(acc, Math.sqrt(k.v))), spd, hdg, alt: c.altitude, t, rawAcc: acc };
+    GPS.me = me;
+    GPS.subs.slice().forEach(f => { try { f(me, raw, c, t); } catch (e) { console.error(e); } });
+    if (GPS.first) { GPS.first = 0; if (!GPS.quiet) centerMe(); }
+    else if (GPS.fol && !P.size) { V.lng = me.lng; V.lat = me.lat; }
+    liveUpd(); draw();
+  };
+  gpsStart = function (quiet) {
+    if (GPS.id != null) { if (!quiet && me) centerMe(); return; }
+    if (!navigator.geolocation) return toast('GPS indisponível.');
+    GPS.first = 1; GPS.quiet = !!quiet; GPS.kf = null; GPS.resumeAt = Date.now();
+    GPS.id = navigator.geolocation.watchPosition(gpsFix, e => {
+      GPS.warn = e.code === 1 ? 'permissão negada' : 'sem sinal';
+      if (e.code === 1) { gpsStopNow(); permHelp(); } liveUpd();
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+    if (!GPS._min) { $('live').classList.add('min'); GPS._min = 1; }
+    liveUpd();
+  };
+  function gpsStopNow() { if (GPS.id != null) navigator.geolocation.clearWatch(GPS.id); GPS.id = null; GPS.kf = null; GPS.fol = false; liveUpd(); draw(); }
+  const _gstop = gpsStop;
+  gpsStop = function () { if (T && T.mode === 'gps') return toast('Finalize o serviço do trator antes de desligar o GPS.'); return _gstop(); };
+  $('lvOff').onclick = () => gpsStop();
+  function idleStop() {
+    clearTimeout(GPS.idleT);
+    GPS.idleT = setTimeout(() => { if (!GPS.fol && !WK && !RT && !T && !S.gpsKeep && GPS.id != null) { navigator.geolocation.clearWatch(GPS.id); GPS.id = null; GPS.kf = null; liveUpd(); } }, 120000);
+  }
+  // uma posição, reaproveitando o GPS que já está ligado (evita novo pedido de permissão)
+  function gpsOnce(maxAcc, timeout) {
+    maxAcc = maxAcc || 25; timeout = timeout || 25000;
+    return new Promise(res => {
+      if (me && me.t && Date.now() - me.t < 4000 && (me.rawAcc || me.acc) <= maxAcc) return res(me);
+      const started = GPS.id == null; if (started) gpsStart(true);
+      let best = null, done = false;
+      const fin = m => { if (done) return; done = true; clearTimeout(to); GPS.subs = GPS.subs.filter(x => x !== f); if (started) idleStop(); res(m || null); };
+      const f = (m, raw, c) => { if (!best || c.accuracy < best.rawAcc) best = Object.assign({}, m); if (c.accuracy <= maxAcc) fin(m); };
+      const to = setTimeout(() => fin(best), timeout);
+      GPS.subs.push(f);
+    });
+  }
+  getGps = function () {
+    toast('Buscando sua posição...');
+    return gpsOnce(20, 25000).then(m => {
+      if (!m) { toast('Não consegui o GPS. Permita a localização.'); return null; }
+      const a = m.rawAcc || m.acc; toast('Posição obtida. Precisão ±' + Math.round(a) + ' m' + (a > 15 ? ' (baixa: espere parado mais um pouco)' : ''));
+      return [m.lng, m.lat, a];
+    });
+  };
+  locate = function () { if (me && GPS.id != null) return centerMe(); gpsOnce(100, 15000).then(m => { if (m) { V.lng = m.lng; V.lat = m.lat; if (V.z < 15) V.z = 16.5; draw(); } }); };
+  $('fGps').onclick = async () => { const g = await getGps(); if (!g || mode !== 'poly') return; draft.push([g[0], g[1]]); V.lng = g[0]; V.lat = g[1]; drawBar(); };
+  // botões "Usar minha posição" dentro dos diálogos
+  document.body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-gps]'); if (!b) return;
+    e.stopPropagation(); e.preventDefault();
+    const el = $('dlg').querySelector('[name=' + b.dataset.gps + ']'), g = await getGps(); if (!g || !el) return;
+    const v = g[1].toFixed(6) + ', ' + g[0].toFixed(6);
+    if (el.tagName === 'TEXTAREA') el.value += (el.value && !el.value.endsWith('\n') ? '\n' : '') + v + '\n'; else el.value = v;
+  }, true);
+  // liga sozinho, sem perguntar, se a permissão já foi dada
+  function gpsAuto() {
+    if (S.gpsAuto === false || !navigator.permissions || !navigator.permissions.query) return;
+    navigator.permissions.query({ name: 'geolocation' }).then(r => { if (r.state === 'granted' && GPS.id == null) gpsStart(true); }).catch(() => 0);
+  }
+  function permHelp(force) {
+    if (!force && S._permHelp && Date.now() - S._permHelp < 864e5) return; S._permHelp = Date.now(); save();
+    vdlg('<h2>Parar de pedir a localização</h2><p>O iPhone pergunta de novo quando a permissão do site está como “Perguntar”. Para liberar de vez:</p><ol style="padding-left:18px;line-height:1.5"><li><b>Ajustes › Privacidade e Segurança › Serviços de Localização</b>: ligado.</li><li>Na mesma tela, <b>Sites do Safari</b> › “Durante o uso” e ligue <b>Localização Precisa</b>.</li><li><b>Ajustes › Apps › Safari › Localização</b> › <b>Permitir</b>.</li><li>Abra o Gleba pelo <b>ícone na Tela de Início</b> (no Safari: Compartilhar › Adicionar à Tela de Início). O app instalado guarda a permissão melhor que a aba do navegador.</li></ol><div class="row"><button type="button" class="btn pri" data-x>Entendi</button></div>', (d, done) => d.querySelector('[data-x]').onclick = () => done(1));
+  }
+
+  /* volta do segundo plano: o iPhone para o GPS de sites com a tela apagada */
+  let hidAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hidAt = Date.now(); recSave(); return; }
+    GPS.resumeAt = Date.now(); GPS.kf = null; GPS.pv = null;
+    if (T) { T.gap = true; T.cand = null; }
+    if (T || RT) wake(true);
+    if (T && T.mode === 'gps' && hidAt && Date.now() - hidAt > 5000) {
+      T.lost = (T.lost || 0) + (Date.now() - hidAt);
+      toast('O iPhone pausou o GPS enquanto o Gleba estava em segundo plano. A gravação continua daqui, sem ligar o trecho perdido.');
+    }
+  });
+  addEventListener('pagehide', recSave);
+  function wake(on) {
+    try {
+      if (on) { if (navigator.wakeLock && !(GPS.wl14 && !GPS.wl14.released)) navigator.wakeLock.request('screen').then(l => GPS.wl14 = l).catch(() => { }); }
+      else if (!T && !RT && GPS.wl14) { GPS.wl14.release(); GPS.wl14 = null; }
+    } catch (e) { }
+  }
+  const _rts = rtStart; rtStart = function () { _rts(); if (RT) wake(true); };
+  const _rtd = rtDrop; rtDrop = function () { _rtd(); wake(false); };
+  if ($('bRtB')) $('bRtB').onclick = () => rtStart();
+
+  /* =========================================================
+     3. GRAVAÇÃO DO TRATOR
+     ========================================================= */
+  const REC_KEY = 'gleba_rec14';
+  function recSave() {
+    if (!T || T.pts.length < 2) return;
+    try { localStorage.setItem(REC_KEY, JSON.stringify({ type: T.type, impl: T.impl, implId: T.implId, width: T.width, oper: T.oper, color: T.color, pts: T.pts, seg: T.seg, t0: T.t0, dist: T.dist, pausedMs: T.pausedMs, mode: T.mode, last: Date.now() })); } catch (e) { }
+  }
+  async function recRecover() {
+    let r = null; try { r = JSON.parse(localStorage.getItem(REC_KEY) || 'null'); } catch (e) { }
+    if (!r || !r.pts || r.pts.length < 2 || T) return;
+    const min = Math.round((Date.now() - (r.last || Date.now())) / 60000);
+    const c = await pickArea('Gravação interrompida: ' + (NOME[r.type] || r.type) + ', ' + r.pts.length + ' pontos (há ' + min + ' min)', [['cont', '▶ Continuar gravando'], ['save', '💾 Salvar como está'], ['del', '🗑 Descartar']]);
+    if (c === 'save') { const o = saveOp14(Object.assign({ fim: r.last }, r)); toast('Serviço salvo: ' + ha(o.area)); render(); }
+    if (c === 'cont') { T = Object.assign({ area: 0, areaT: (r.dist || 0) * r.width, gap: true, cand: null, pause: false, maxAcc: +(S.trkAcc || 15) }, r); T.pausedMs = (r.pausedMs || 0) + (Date.now() - (r.last || Date.now())); T.ow = { track: T.pts, seg: T.seg, width: T.width, color: T.color, type: T.type }; T.area = coverSeg(T.pts, T.seg, T.width, 900).areaU; beginRec(r.mode || 'gps'); }
+    if (c) try { localStorage.removeItem(REC_KEY); } catch (e) { }
+  }
+
+  // HUD da gravação
+  $('hud').innerHTML = '<div class="rec"><span id="hTipo">Gravando</span><span class="hb"><button id="hMin" title="Minimizar">–</button><button id="hPz">Pausar</button><button id="hBlk" title="Tela preta para economizar bateria">🌙</button><button id="bStop">Finalizar</button></span></div>' +
+    '<div class="g"><div><b id="hArea">0,00</b><small>ha efetivos</small></div><div><b id="hAreaT">0,00</b><small>ha total</small></div><div><b id="hSpd">0</b><small>km/h</small></div><div><b id="hTime">00:00</b><small id="hAcc">tempo</small></div></div><div id="hWarn"></div><span id="hRate" hidden></span>';
+  $('hMin').onclick = () => $('hud').classList.toggle('min');
+  $('bStop').onclick = () => stopTrack(false);
+  $('hPz').onclick = () => {
+    if (!T) return;
+    if (T.pause) { T.pausedMs += Date.now() - T.pauseAt; T.pause = false; T.gap = true; T.cand = null; $('hPz').textContent = 'Pausar'; }
+    else { T.pause = true; T.pauseAt = Date.now(); $('hPz').textContent = 'Retomar'; }
+    hudSet();
+  };
+  $('hBlk').onclick = blackOn;
+  function hudSet() {
+    if (!T) return;
+    $('hArea').textContent = fmt(T.area / 1e4); $('hAreaT').textContent = fmt(T.areaT / 1e4);
+    $('hSpd').textContent = T.mode === 'gps' && me && me.spd != null && !T.pause ? fmt(me.spd * 3.6, 1) : '0';
+    $('hAcc').textContent = T.mode === 'gps' && GPS.accRaw != null ? 'tempo · ±' + Math.round(GPS.accRaw) + ' m' : 'tempo';
+    $('hWarn').textContent = T.pause ? '⏸ Pausado' : (T.warn || '');
+    blackUpd();
+  }
+  tick = function () { if (!T) return; const el = (T.pause ? T.pauseAt : Date.now()) - T.t0 - T.pausedMs; $('hTime').textContent = fmtDur(el); hudSet(); };
+
+  startTrack = function (m) {
+    const w = n2($('wid').value);
+    if (!(w > 0)) return toast('Informe a largura útil.');
+    if (RT) return toast('Finalize o percurso antes.');
+    cancelDraw();
+    const ty = $('opType').value;
+    T = { type: ty, impl: $('impl').value, implId: $('implSel') ? $('implSel').value : '', width: w, oper: $('oper').value, color: $('opCol') ? $('opCol').value : COR[ty], pts: [], seg: [0], t0: Date.now(), area: 0, areaT: 0, dist: 0, mode: m, gap: false, cand: null, pause: false, pausedMs: 0, maxAcc: +(S.trkAcc || 15) };
+    T.ow = { track: T.pts, seg: T.seg, width: T.width, color: T.color, type: T.type };
+    beginRec(m);
+  };
+  function beginRec(m) {
+    mode = m;
+    $('hTipo').textContent = '● ' + (NOME[T.type] || T.type) + (m === 'manual' ? ' (toques)' : '');
+    $('hPz').textContent = 'Pausar'; $('hPz').style.display = m === 'gps' ? '' : 'none'; $('hBlk').style.display = m === 'gps' ? '' : 'none';
+    $('hud').classList.add('on'); T.iv = setInterval(tick, 1000); tick();
+    if (m === 'gps') { gpsStart(true); GPS.fol = true; wake(true); T.f = trkFix; GPS.subs.push(T.f); if (me) centerMe(); toast('Gravando. Deixe a tela ligada: o iPhone não libera o GPS de sites com a tela apagada.'); }
+    else toast('Toque no mapa ao longo do trajeto.');
+    liveUpd(); draw();
+  }
+  // cada posição só entra depois que a seguinte confirma (descarta pulos isolados, ex.: posição do Wi-Fi da casa)
+  function trkFix(m, raw, c, t) {
+    if (!T || T.pause) return;
+    const acc = c.accuracy;
+    if (acc > T.maxAcc) { T.warn = 'Aguardando GPS ≤ ' + T.maxAcc + ' m (agora ±' + Math.round(acc) + ' m)'; hudSet(); return; }
+    T.warn = '';
+    const q = { g: [m.lng, m.lat], t: t || Date.now(), acc, spd: m.spd }, cd = T.cand;
+    T.cand = q;
+    if (!cd) return;
+    const d = dist(cd.g, q.g), dt = Math.max(.5, (q.t - cd.t) / 1000);
+    if (d > cd.acc + q.acc + 12 * dt + 5) return; // anterior não confirmado: descartado
+    accept(cd);
+  }
+  function accept(q) {
+    const L = T.pts[T.pts.length - 1];
+    let ns_ = !L || T.gap;
+    if (L && !ns_) {
+      const d = dist(L, q.g), dt = Math.max(.5, (q.t - (L[2] || q.t)) / 1000);
+      if (d > 15 * dt + 2 * q.acc + 10 || (dt > 60 && d > 30)) ns_ = true;
+      else if (d < 2) return;
+    }
+    if (ns_ && L) T.seg.push(T.pts.length);
+    T.gap = false;
+    if (!ns_ && L) { T.dist += dist(L, q.g); T.areaT = T.dist * T.width; }
+    T.pts.push([+q.g[0].toFixed(7), +q.g[1].toFixed(7), q.t, q.spd != null && !isNaN(q.spd) ? +(+q.spd).toFixed(2) : null]);
+    checkR(q.g);
+    if (T.pts.length % 10 === 0) recSave();
+    const n = Date.now();
+    if (n - (T.lastA || 0) > 4000) { T.lastA = n; T.area = coverSeg(T.pts, T.seg, T.width, 900).areaU; }
+    hudSet(); draw();
+  }
+  addPt = function (lng, lat) { // modo manual (toques)
+    if (!T) return;
+    const L = T.pts[T.pts.length - 1];
+    if (L && dist(L, [lng, lat]) < .5) return;
+    if (L) { T.dist += dist(L, [lng, lat]); T.areaT = T.dist * T.width; }
+    T.pts.push([lng, lat, Date.now(), null]);
+    if (T.pts.length > 1) T.area = coverSeg(T.pts, T.seg, T.width, 900).areaU;
+    hudSet(); draw();
+  };
+  stopTrack = function (cancel) {
+    if (!T) return;
+    const t = T;
+    if (t.f) GPS.subs = GPS.subs.filter(x => x !== t.f);
+    clearInterval(t.iv);
+    if (t.pause) t.pausedMs += Date.now() - t.pauseAt;
+    if (!cancel && t.cand && t.mode === 'gps') { try { accept(t.cand); } catch (e) { } }
+    T = null; mode = null; wake(false); blackOff();
+    $('hud').classList.remove('on'); $('hud').style.background = '';
+    try { localStorage.removeItem(REC_KEY); localStorage.removeItem(K + '_rec'); } catch (e) { }
+    if (!cancel) {
+      if (t.pts.length > 1) { const o = saveOp14(t); toast('Serviço salvo: ' + ha(o.area) + ' efetivos · ' + ha(o.areaT) + ' no total'); }
+      else toast('Poucos pontos. Nada foi salvo.');
+    }
+    idleStop(); render();
+  };
+
+  /* ---------- cálculo de área com trechos separados ---------- */
+  function segRanges(n, seg) {
+    const s = (seg && seg.length ? seg : [0]).filter(i => i < n), r = [];
+    for (let i = 0; i < s.length; i++) { const a = s[i], b = (i + 1 < s.length ? s[i + 1] : n) - 1; if (b > a) r.push([a, b]); }
+    return r;
+  }
+  function coverSeg(tr, seg, w, maxPx) {
+    if (!tr || tr.length < 2) return { areaU: 0, areaT: 0, len: 0 };
+    const f = LOC(tr[0][0], tr[0][1]), m = tr.map(q => f(q[0], q[1])), b = bbox(m, w), sc = Math.min(3, maxPx / Math.max(b[2] - b[0], b[3] - b[1], 1));
+    const c = document.createElement('canvas'); c.width = Math.ceil((b[2] - b[0]) * sc) + 1; c.height = Math.ceil((b[3] - b[1]) * sc) + 1;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.lineWidth = w * sc; x.lineJoin = 'round'; x.lineCap = 'butt'; x.strokeStyle = '#000'; x.beginPath();
+    let len = 0;
+    segRanges(tr.length, seg).forEach(([a, z]) => { for (let i = a; i <= z; i++) { const X = (m[i][0] - b[0]) * sc, Y = (m[i][1] - b[1]) * sc; if (i === a) x.moveTo(X, Y); else { x.lineTo(X, Y); len += Math.hypot(m[i][0] - m[i - 1][0], m[i][1] - m[i - 1][1]); } } });
+    x.stroke();
+    return { areaU: count(c, (d, i) => d[i + 3] > 127) / sc / sc, areaT: len * w, len };
+  }
+  function saveOp14(t) {
+    const st = coverSeg(t.pts, t.seg, t.width, 2500), fim = t.fim || Date.now();
+    const o = { id: uid(), type: t.type, impl: t.impl, implId: t.implId || '', width: t.width, oper: t.oper, color: t.color || '', date: t.t0, fim, track: t.pts, area: st.areaU, areaT: st.areaT, dist: st.len, dur: Math.max(0, fim - t.t0 - (t.pausedMs || 0)), over: st.areaT > 0 ? Math.max(0, (1 - st.areaU / st.areaT) * 100) : 0, v: 14 };
+    if (t.seg && t.seg.length > 1) o.seg = t.seg.slice();
+    o.pq = paddocksOf(o); S.ops.push(o); save(); return o;
+  }
+  saveOp = function (t, extra) { const o = saveOp14(Object.assign({ seg: [0] }, t)); if (extra) Object.assign(o, extra); return { area: o.area, sum: o.areaT }; };
+  const opAreaT = o => o.areaT != null ? o.areaT : (o.manual ? o.area : (() => { let l = 0; segRanges(o.track.length, o.seg).forEach(([a, z]) => { for (let i = a + 1; i <= z; i++) l += dist(o.track[i - 1], o.track[i]); }); return l * o.width; })());
+
+  // cobertura por piquete e vínculo com piquetes, respeitando os trechos
+  function strokeTrack(x, o, f, b, sc) {
+    x.beginPath();
+    segRanges(o.track.length, o.seg).forEach(([a, z]) => { for (let i = a; i <= z; i++) { const r = f(o.track[i][0], o.track[i][1]), X = (r[0] - b[0]) * sc, Y = (r[1] - b[1]) * sc; i === a ? x.moveTo(X, Y) : x.lineTo(X, Y); } });
+    x.stroke();
+  }
+  function padCanvas(p) {
+    const f = LOC(p.c[0][0], p.c[0][1]), m = p.c.map(q => f(q[0], q[1])), b = bbox(m, 0), sc = Math.min(3, 1500 / Math.max(b[2] - b[0], b[3] - b[1], 1));
+    const c = document.createElement('canvas'); c.width = Math.ceil((b[2] - b[0]) * sc) + 1; c.height = Math.ceil((b[3] - b[1]) * sc) + 1;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#fff'; x.beginPath(); m.forEach((q, i) => { const X = (q[0] - b[0]) * sc, Y = (q[1] - b[1]) * sc; i ? x.lineTo(X, Y) : x.moveTo(X, Y); }); x.fill();
+    return { c, x, f, b, sc };
+  }
+  covP = function (p, type) {
+    const k = padCanvas(p), tot = count(k.c, (d, i) => d[i + 3] > 127);
+    k.x.globalCompositeOperation = 'source-atop'; k.x.strokeStyle = '#f00'; k.x.lineJoin = 'round';
+    S.ops.filter(o => o.type === type && o.track && o.track.length > 1).forEach(o => { k.x.lineWidth = o.width * k.sc; strokeTrack(k.x, o, k.f, k.b, k.sc); });
+    return tot ? count(k.c, (d, i) => d[i + 3] > 127 && d[i + 1] < 128) / tot : 0;
+  };
+  opIn = function (p, o) {
+    if (!o.track || o.track.length < 2) return 0;
+    const k = padCanvas(p);
+    k.x.globalCompositeOperation = 'source-atop'; k.x.strokeStyle = '#f00'; k.x.lineJoin = 'round'; k.x.lineWidth = o.width * k.sc;
+    strokeTrack(k.x, o, k.f, k.b, k.sc);
+    return count(k.c, (d, i) => d[i + 3] > 127 && d[i + 1] < 128) / k.sc / k.sc;
+  };
+
+  /* ---------- corrigir saltos em serviços antigos ---------- */
+  const JMP = new WeakMap();
+  function jumpBreaks(o) {
+    const tr = o.track, out = [], lim = Math.max(25, 6 * (o.width || 3)), brk = new Set(o.seg || [0]);
+    for (let i = 1; i < tr.length; i++) {
+      if (brk.has(i)) continue;
+      const d = dist(tr[i - 1], tr[i]), dt = tr[i][2] && tr[i - 1][2] ? (tr[i][2] - tr[i - 1][2]) / 1000 : 0;
+      if (dt > 0 ? (d / dt > 12 || (dt > 30 && d > 25)) : d > lim) out.push(i);
+    }
+    return out;
+  }
+  function hasJumps(o) { if (!o.track || o.track.length < 3) return false; let c = JMP.get(o); if (!c || c.n !== o.track.length) { c = { n: o.track.length, v: jumpBreaks(o).length > 0 }; JMP.set(o, c); } return c.v; }
+  function fixJumps(o) {
+    const br = new Set([...(o.seg || [0]), ...jumpBreaks(o)]), tr = o.track, nt = [], ns2 = [];
+    let cur = [];
+    const flush = () => { if (cur.length >= 3) { let l = 0; for (let i = 1; i < cur.length; i++) l += dist(cur[i - 1], cur[i]); if (l >= 5) { ns2.push(nt.length); nt.push(...cur); } } cur = []; };
+    tr.forEach((q, i) => { if (i && br.has(i)) flush(); cur.push(q); }); flush();
+    if (nt.length < 2) return toast('Não sobrou trajeto válido depois da correção.');
+    const removed = tr.length - nt.length;
+    o.track = nt; if (ns2.length > 1) o.seg = ns2; else delete o.seg;
+    const st = coverSeg(o.track, o.seg, o.width, 2500);
+    o.area = st.areaU; o.areaT = st.areaT; o.dist = st.len; o.over = st.areaT > 0 ? Math.max(0, (1 - st.areaU / st.areaT) * 100) : 0;
+    o.pq = paddocksOf(o); PASS.delete(o); JMP.delete(o); save(); render();
+    toast('Saltos corrigidos' + (removed ? ' (' + removed + ' ponto(s) soltos removidos)' : '') + '. Efetiva: ' + ha(o.area));
+  }
+
+  /* =========================================================
+     4. DESENHO DOS TRAJETOS: mais escuro onde passou mais vezes
+     ========================================================= */
+  const PASS = new WeakMap();
+  // divide o trajeto em "passadas" nas manobras de cabeceira; cada passada é pintada separada,
+  // então onde duas passadas se sobrepõem a cor acumula e fica mais escura
+  function passesOf(o) {
+    const tr = o.track; let c = PASS.get(o);
+    if (c && c.n === tr.length) return c.p;
+    const out = [];
+    segRanges(tr.length, o.seg).forEach(([a, z]) => {
+      const f = LOC(tr[a][0], tr[a][1]);
+      let s = a, last = a, rx = null, ry = null;
+      for (let i = a + 1; i <= z; i++) {
+        const p = f(tr[last][0], tr[last][1]), q = f(tr[i][0], tr[i][1]), dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy);
+        if (L < 4 && i < z) continue;
+        if (!L) continue;
+        const ux = dx / L, uy = dy / L;
+        if (rx != null && ux * rx + uy * ry < -.1) { out.push([s, last]); s = last; rx = ux; ry = uy; }
+        else if (rx == null) { rx = ux; ry = uy; }
+        else { rx = rx * .75 + ux * .25; ry = ry * .75 + uy * .25; const n = Math.hypot(rx, ry) || 1; rx /= n; ry /= n; }
+        last = i;
+      }
+      out.push([s, z]);
+    });
+    let bb = [180, 90, -180, -90]; tr.forEach(q => { bb = [Math.min(bb[0], q[0]), Math.min(bb[1], q[1]), Math.max(bb[2], q[0]), Math.max(bb[3], q[1])]; });
+    PASS.set(o, { n: tr.length, p: out, bb });
+    return out;
+  }
+  function onScreen(o) { const c = PASS.get(o); if (!c) return true; const a = sp(c.bb[0], c.bb[3]), b = sp(c.bb[2], c.bb[1]); return !(b[0] < -50 || a[0] > W + 50 || a[1] > H + 50 || b[1] < -50); }
+  function drawTrack(o, m, upto, extra, live) {
+    const tr = o.track, col = o.color || COR[o.type] || '#fff', ps = passesOf(o);
+    if (!live && !onScreen(o)) return;
+    ctx.strokeStyle = col; ctx.lineWidth = Math.max(2, o.width / m); ctx.globalAlpha = S.ovA || .4;
+    for (const [a, b] of ps) {
+      if (a > upto) break;
+      const z = Math.min(b, upto);
+      ctx.beginPath();
+      for (let i = a; i <= z; i++) { const s = sp(tr[i][0], tr[i][1]); i === a ? ctx.moveTo(s[0], s[1]) : ctx.lineTo(s[0], s[1]); }
+      if (extra && b > upto && z === upto) { const s = sp(extra[0], extra[1]); ctx.lineTo(s[0], s[1]); }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    if (live) {
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.5;
+      segRanges(tr.length, o.seg).forEach(([a, z]) => { if (a > upto) return; ctx.beginPath(); for (let i = a; i <= Math.min(z, upto); i++) { const s = sp(tr[i][0], tr[i][1]); i === a ? ctx.moveTo(s[0], s[1]) : ctx.lineTo(s[0], s[1]); } if (extra && z > upto) { const s = sp(extra[0], extra[1]); ctx.lineTo(s[0], s[1]); } ctx.stroke(); });
+    }
+  }
+  window.drawOpsV14 = function (m) {
+    ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+    if (S.lay.o !== false) S.ops.forEach(o => { if (S.filt[o.type] === false || o.hide || !o.track || o.track.length < 2 || (RP && RP.o === o)) return; drawTrack(o, m, o.track.length - 1, null, false); });
+    if (T && T.ow && T.pts.length > 1) { T.ow.color = T.color; drawTrack(T.ow, m, T.pts.length - 1, null, true); }
+    if (RP) drawReplay(m);
+    ctx.restore();
+  };
+
+  /* =========================================================
+     5. ÍCONES VETORIAIS: marcadores e "minha posição"
+     ========================================================= */
+  const IMG = {};
+  function svgImg(key, svg) {
+    let i = IMG[key];
+    if (!i) {
+      i = new Image(); i.onload = () => { i.ok = 1; draw(); };
+      // rasteriza em tamanho 3x para ficar nítido em telas Retina
+      const big = svg.replace(/width="(\d+)" height="(\d+)"/, (_, w, h) => 'width="' + w * 3 + '" height="' + h * 3 + '"');
+      i.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(big); IMG[key] = i;
+    }
+    return i;
+  }
+  const EMO = { saleiro: '🧂', poco: '🕳️', caixa: '🛢️', energia: '⚡', solar: '☀️', combustivel: '⛽', antena: '📡', arvore: '🌳', ponte: '🌉', atencao: '⚠️' };
+  Object.keys(MK).forEach(k => { if (!PT[k]) PT[k] = [MK[k][0], EMO[k] || '📍', MK[k][2]]; else { PT[k][0] = MK[k][0]; PT[k][2] = MK[k][2]; } });
+  const mkOf = t => MK[t] || MK.outro;
+  const icoHtml = (t, sz) => '<span class="ico" style="width:' + (sz || 30) + 'px;height:' + (sz || 30) + 'px">' + glyphSvg(mkOf(t)[1], mkOf(t)[0], 'badge') + '</span>';
+
+  window.drawPtsV14 = function (m) {
+    ctx.save(); ctx.textAlign = 'center';
+    sortL(S.points).forEach(p => {
+      if (p.hide || !lOn(p) || S.lay.m === false || S.fm[p.type] === false) return;
+      const s = sp(p.lng, p.lat); if (s[0] < -80 || s[1] < -80 || s[0] > W + 80 || s[1] > H + 100) return;
+      const q = mkOf(p.type), asp = p.type === 'aspersor';
+      if (p.r) { ctx.beginPath(); ctx.arc(s[0], s[1], p.r / m, 0, 7); ctx.fillStyle = 'rgba(0,166,166,.15)'; ctx.fill(); ctx.strokeStyle = 'rgba(0,166,166,.6)'; ctx.lineWidth = 1; ctx.stroke(); }
+      if (asp && IK <= 1) { ctx.beginPath(); ctx.arc(s[0], s[1], 6 * IK, 0, 7); ctx.fillStyle = q[0]; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke(); return; }
+      const w = (asp ? 24 : 32) * Math.max(.8, Math.min(1.15, IK)), h = w * 1.3, im = svgImg('pin:' + p.type, glyphSvg(q[1], q[0], 'pin'));
+      if (im.ok) ctx.drawImage(im, s[0] - w / 2, s[1] - h, w, h);
+      else { ctx.beginPath(); ctx.arc(s[0], s[1] - h / 2, w / 2, 0, 7); ctx.fillStyle = q[0]; ctx.fill(); }
+      ctx.shadowColor = '#000'; ctx.shadowBlur = 4; ctx.fillStyle = '#fff';
+      ctx.font = '600 ' + Math.max(10, Math.round(12 * IK)) + 'px system-ui';
+      if (!asp && IK > .55) ctx.fillText(p.name, s[0], s[1] + 14);
+      if (p.obs && p.sObs && IK > .7) ctx.fillText(p.obs, s[0], s[1] + 30);
+      ctx.shadowBlur = 0;
+    });
+    ctx.restore();
+  };
+
+  // lista de marcadores com os mesmos ícones do mapa
+  renderPts = function () {
+    const row = p => '<div class="li"><span class="lico">' + icoHtml(p.type) + '</span><div class="t"><b>' + esc(p.name) + '</b><small>' + esc(mkOf(p.type)[2]) + (p.obs ? ' · ' + esc(p.obs) : '') + '</small></div><div class="acts"><button class="btn s" data-zp="' + p.id + '">Ver</button><button class="btn s" data-mm="' + p.id + '">Mover</button><button class="btn s" data-me="' + p.id + '">Editar</button><button class="btn s" data-mh="' + p.id + '">' + (p.hide ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s dn" data-dpt="' + p.id + '">Excluir</button></div></div>', grp = {};
+    S.points.forEach(p => { if (p.grp) (grp[p.grp] = grp[p.grp] || []).push(p); });
+    $('lPt').innerHTML = S.points.filter(p => !p.grp).map(row).join('') + Object.keys(grp).map(id => { const g = grp[id], nm = g[0].name.replace(/\s*\d+$/, ''); return '<div class="li"><span class="lico">' + icoHtml(g[0].type) + '</span><div class="t"><b>' + esc(nm) + '</b><small>' + g.length + ' pontos · ' + esc(mkOf(g[0].type)[2]) + (g[0].r ? ' · alcance ' + g[0].r + ' m' : '') + '</small></div><div class="acts"><button class="btn s" data-gz="' + id + '">Ver</button><button class="btn s" data-gh="' + id + '">' + (g.every(p => p.hide) ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s" data-gr="' + id + '">Nome / alcance</button><button class="btn s dn" data-gx="' + id + '">Excluir tudo</button></div><details style="width:100%"><summary style="color:var(--mut);cursor:pointer">Ver os ' + g.length + ' pontos</summary>' + g.map(row).join('') + '</details></div>'; }).join('') || '<div class="empty">Nenhum marcador. Use ＋ Criar › Marcador.</div>';
+  };
+
+  /* ---------- diálogo genérico ---------- */
+  document.body.insertAdjacentHTML('beforeend', '<dialog id="vdlg"></dialog>');
+  function vdlg(html, mount) {
+    return new Promise(res => {
+      const d = $('vdlg'); let val = null;
+      d.innerHTML = html; d.onclose = () => res(val);
+      mount(d, v => { val = v; d.close(); });
+      d.showModal();
+    });
+  }
+
+  /* ---------- novo / editar marcador: sempre pergunta o tipo ---------- */
+  function markerDlg(p, nameDef) {
+    const v = p || {}; let sel = v.type || null;
+    const grid = Object.keys(MK).map(k => '<button type="button" class="mkb' + (k === sel ? ' on' : '') + '" data-k="' + k + '">' + glyphSvg(MK[k][1], MK[k][0], 'badge') + '<span>' + esc(MK[k][2]) + '</span></button>').join('');
+    return vdlg('<form><h2>' + (p ? 'Editar marcador' : 'Novo marcador') + '</h2><label>Tipo do marcador</label><div class="mkg">' + grid + '</div>' +
+      '<label>Nome</label><input name="n" value="' + esc(v.name || nameDef || '') + '" placeholder="Ex.: Câmera do curral">' +
+      '<label style="margin-top:8px">Camada</label><select name="l">' + S.layers.map(x => '<option value="' + x.id + '"' + ((v.layer || S.al || 'l0') === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>' +
+      '<label style="margin-top:8px">Observações</label><textarea name="o">' + esc(v.obs || '') + '</textarea>' +
+      '<label class="ck"><input type="checkbox" name="so"' + (v.sObs ? ' checked' : '') + '> Mostrar as observações no mapa</label>' +
+      '<div class="row" style="margin-top:12px"><button type="button" class="btn" data-x>Cancelar</button><button type="submit" class="btn pri">Salvar</button></div></form>', (d, done) => {
+        const nm = d.querySelector('[name=n]');
+        if (!v.name && !nameDef) nm.dataset.auto = 1;
+        nm.oninput = () => delete nm.dataset.auto;
+        d.querySelector('.mkg').onclick = e => { const b = e.target.closest('.mkb'); if (!b) return; sel = b.dataset.k; qa('.mkb', d).forEach(x => x.classList.toggle('on', x === b)); if (nm.dataset.auto || !nm.value.trim()) { nm.value = MK[sel][2]; nm.dataset.auto = 1; } };
+        d.querySelector('[data-x]').onclick = () => done(null);
+        d.querySelector('form').onsubmit = e => { e.preventDefault(); if (!sel) { toast('Escolha o tipo do marcador.'); return; } const f = new FormData(e.target); done({ type: sel, name: (f.get('n') || '').trim() || MK[sel][2], layer: f.get('l'), obs: f.get('o') || '', sObs: !!f.get('so') }); };
+      });
+  }
+  async function newMarkerAt(g, nameDef) {
+    const r = await markerDlg(null, nameDef); if (!r) return;
+    S.points.push(Object.assign({ id: uid(), lng: g[0], lat: g[1] }, r)); save(); render(); draw(); toast('Marcador salvo: ' + mkOf(r.type)[2]);
+  }
+  ptDlg = async function (p) { const r = await markerDlg(p); if (r) { Object.assign(p, r); save(); render(); } };
+  const _tap14 = tap;
+  tap = async function (x, y) {
+    if (mode === 'point') { const g = ll(x, y); mode = null; drawBar(); return newMarkerAt(g); }
+    return _tap14(x, y);
+  };
+  ptStart = async function () {
+    if (T) return toast('Finalize a gravação antes de desenhar.');
+    const m = await pickArea('Novo marcador: onde?', [['tap', '👆 Tocar no mapa'], ['gps', '📍 Na minha posição agora'], ['coord', '⌖ Digitar coordenada'], ['sv', '★ Usar coordenada salva']]);
+    if (!m) return;
+    if (m === 'tap') { cancelDraw(); mode = 'point'; drawBar(); toast('Toque no mapa onde fica o marcador.'); return; }
+    let g = null;
+    if (m === 'gps') { const r = await getGps(); if (r) g = [r[0], r[1]]; }
+    else if (m === 'coord') { const r = await ask('Coordenada do marcador', [{ k: 'c', l: 'Latitude, longitude (ex.: -14.8612, -40.8441)' }], 'Continuar'); if (!r) return; const c = parseCoords(r.c)[0]; if (!c || !okLL(c)) return toast('Coordenada inválida.'); g = c; }
+    else { if (!S.coords.length) return toast('Nenhuma coordenada salva ainda.'); const r = await ask('Coordenada salva', [{ k: 's', l: 'Qual?', s: S.coords.map(c => [c.id, c.name]) }], 'Usar'); if (!r) return; const c = S.coords.find(x => x.id === r.s); if (c) g = [c.lng, c.lat]; }
+    if (!g) return;
+    V.lng = g[0]; V.lat = g[1]; V.z = Math.min(maxZ(), Math.max(V.z, 17)); draw();
+    newMarkerAt(g);
+  };
+  { const o = $('bPt').onclick; $('bPt').onclick = function (e) { if (e && e.isTrusted) { if (guard()) ptStart(); return; } return o.call(this, e); }; }
+  $('bCoordPt').onclick = () => ptStart();
+  // "→ Marcador" nas coordenadas salvas
+  document.body.addEventListener('click', e => { const b = e.target.closest('[data-ck]'); if (!b) return; e.stopPropagation(); const c = S.coords.find(x => x.id === b.dataset.ck); if (c) newMarkerAt([c.lng, c.lat], c.name); }, true);
+  if ($('ptType')) $('ptType').parentNode.style.display = 'none';
+
+  /* ---------- ícone de "minha posição" ---------- */
+  window.ME_CUSTOM = true;
+  const ME_COLORS = ['#2f80ff', '#1f7a52', '#e53935', '#fb8c00', '#fdd835', '#8e24aa', '#212121', '#ffffff'];
+  function meKey() { const t = S.meTrk || 'trator'; return T && T.mode === 'gps' && t !== 'same' ? t : (S.meIcon || 'ponto'); }
+  function drawBadge(s, key, col, h, r) {
+    if (key === 'ponto') {
+      if (h != null) { const a = (h - 90) * Math.PI / 180; ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.arc(s[0], s[1], 38, a - .5, a + .5); ctx.closePath(); ctx.fillStyle = 'rgba(47,128,255,.35)'; ctx.fill(); }
+      ctx.beginPath(); ctx.arc(s[0], s[1], 8, 0, 7); ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke(); return;
+    }
+    if (key === 'seta') {
+      ctx.save(); ctx.translate(s[0], s[1]); ctx.rotate((h || 0) * Math.PI / 180);
+      ctx.beginPath(); ctx.moveTo(0, -17); ctx.lineTo(12, 13); ctx.lineTo(0, 7); ctx.lineTo(-12, 13); ctx.closePath();
+      ctx.fillStyle = col; ctx.fill(); ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.restore(); return;
+    }
+    r = r || 19;
+    if (h != null) { // ponteiro de direção em volta do círculo
+      const a = (h - 90) * Math.PI / 180, cx = s[0] + Math.cos(a) * (r + 5), cy = s[1] + Math.sin(a) * (r + 5);
+      ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * 9, cy + Math.sin(a) * 9); ctx.lineTo(cx + Math.cos(a + 2.2) * 7, cy + Math.sin(a + 2.2) * 7); ctx.lineTo(cx + Math.cos(a - 2.2) * 7, cy + Math.sin(a - 2.2) * 7); ctx.closePath();
+      ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    const flip = !ME_NOFLIP[key] && h != null && h > 180 && h < 360;
+    const im = svgImg('me:' + key + col + (flip ? 1 : 0), glyphSvg(key, col, 'badge', flip));
+    if (im.ok) { ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 6; ctx.drawImage(im, s[0] - r, s[1] - r, r * 2, r * 2); ctx.shadowBlur = 0; }
+    else { ctx.beginPath(); ctx.arc(s[0], s[1], r, 0, 7); ctx.fillStyle = col; ctx.fill(); }
+  }
+  function drawMe() {
+    if (!me) return;
+    const s = sp(me.lng, me.lat), m = mpp(), col = S.meColor || '#2f80ff';
+    if (me.acc) { ctx.beginPath(); ctx.arc(s[0], s[1], me.acc / m, 0, 7); ctx.fillStyle = 'rgba(47,128,255,.16)'; ctx.fill(); }
+    const h = hdgNow();
+    drawBadge(s, meKey(), col, h != null ? h : (GPS.lastH != null ? GPS.lastH : null));
+  }
+  async function meDlg() {
+    let k = S.meIcon || 'ponto', c = S.meColor || '#2f80ff';
+    const grid = () => Object.keys(ME_ICONS).map(x => '<button type="button" class="mkb' + (x === k ? ' on' : '') + '" data-k="' + x + '">' + glyphSvg(x === 'ponto' ? 'outro' : x, c, 'badge') + '<span>' + esc(ME_ICONS[x]) + '</span></button>').join('');
+    const r = await vdlg('<form><h2>Ícone da minha posição</h2><div class="mkg" id="meg">' + grid() + '</div><label>Cor</label><div class="sw">' + ME_COLORS.map(x => '<button type="button" data-c="' + x + '" style="background:' + x + '"' + (x === c ? ' class="on"' : '') + '></button>').join('') + '</div>' +
+      '<label style="margin-top:10px">Durante o serviço do trator, usar</label><select name="trk"><option value="same">O mesmo ícone</option>' + Object.keys(ME_ICONS).filter(x => x !== 'ponto').map(x => '<option value="' + x + '"' + ((S.meTrk || 'trator') === x ? ' selected' : '') + '>' + esc(ME_ICONS[x]) + '</option>').join('') + '</select>' +
+      '<div class="row" style="margin-top:12px"><button type="button" class="btn" data-x>Cancelar</button><button type="submit" class="btn pri">Salvar</button></div></form>', (d, done) => {
+        d.querySelector('#meg').onclick = e => { const b = e.target.closest('.mkb'); if (!b) return; k = b.dataset.k; qa('#meg .mkb', d).forEach(x => x.classList.toggle('on', x === b)); };
+        d.querySelector('.sw').onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; c = b.dataset.c; qa('.sw button', d).forEach(x => x.classList.toggle('on', x === b)); d.querySelector('#meg').innerHTML = grid(); };
+        d.querySelector('[data-x]').onclick = () => done(null);
+        d.querySelector('form').onsubmit = e => { e.preventDefault(); done({ k, c, trk: new FormData(e.target).get('trk') }); };
+      });
+    if (!r) return;
+    S.meIcon = r.k; S.meColor = r.c; S.meTrk = r.trk; save(); draw();
+    if (!me) toast('Ícone salvo. Ligue “Minha posição” para ver no mapa.');
+  }
+  { const b = document.createElement('button'); b.id = 'lvIco'; b.textContent = '🎨 Ícone'; b.onclick = meDlg; $('lvOff').before(b); }
+
+  /* =========================================================
+     6. IMPLEMENTOS e tela do trator
+     ========================================================= */
+  const IMPL_T = { grade: 'Grade', arado: 'Arado', rocadeira: 'Roçadeira', pulverizador: 'Pulverizador', adubadeira: 'Adubadeira / distribuidor', plantadeira: 'Plantadeira', subsolador: 'Subsolador', enxada: 'Enxada rotativa', carreta: 'Carreta', outro: 'Outro' };
+  const IMPL_S = { grade: 'gradear', arado: 'arar', rocadeira: 'rocar', pulverizador: 'pulverizar', adubadeira: 'adubar', plantadeira: 'plantar', subsolador: 'subsolar', enxada: 'gradear' };
+  {
+    const host = $('opType').closest('.row');
+    host.insertAdjacentHTML('beforebegin', '<div class="row"><div><label>Implemento salvo</label><select id="implSel"></select></div><div style="flex:0 0 auto;display:flex;align-items:flex-end"><button class="btn" id="bImpl" type="button">Implementos</button></div></div>');
+    $('impl').closest('.row').insertAdjacentHTML('afterend', '<div class="row"><div><label>Cor do trajeto</label><input type="color" id="opCol" style="height:42px;padding:2px"></div><div><label>Precisão mínima do GPS</label><select id="trkAcc"><option value="8">8 m (exigente)</option><option value="10">10 m</option><option value="15">15 m (recomendado)</option><option value="20">20 m</option><option value="25">25 m (tolerante)</option></select></div></div>');
+  }
+  function implOpts() { $('implSel').innerHTML = '<option value="">— nenhum (digitar abaixo) —</option>' + S.impls.map(i => '<option value="' + i.id + '">' + esc(i.name) + ' · ' + fmt(i.larg, 1) + ' m</option>').join(''); if (S.lastImpl && S.impls.some(i => i.id === S.lastImpl)) $('implSel').value = S.lastImpl; }
+  function implApply() {
+    const i = S.impls.find(x => x.id === $('implSel').value); S.lastImpl = $('implSel').value;
+    if (i) { $('impl').value = i.name; $('wid').value = i.larg; if (i.serv && NOME[i.serv]) { $('opType').value = i.serv; updWarn(); } if (i.cor) { $('opCol').value = i.cor; $('opCol').dataset.t = 1; } }
+    if (!$('opCol').dataset.t) $('opCol').value = COR[$('opType').value] || '#e5c317';
+  }
+  $('implSel').onchange = () => { implApply(); save(); };
+  $('opType').addEventListener('change', () => { if (!$('opCol').dataset.t) $('opCol').value = COR[$('opType').value] || '#e5c317'; });
+  $('opCol').oninput = () => $('opCol').dataset.t = 1;
+  $('trkAcc').onchange = () => { S.trkAcc = +$('trkAcc').value; save(); };
+  async function implDlg(i) {
+    const v = i || {};
+    const r = await ask((i ? 'Editar' : 'Novo') + ' implemento', [
+      { k: 'name', l: 'Nome (ex.: Grade aradora 14 discos)', v: v.name },
+      { k: 'tipo', l: 'Tipo', s: Object.keys(IMPL_T).map(k => [k, IMPL_T[k]]), v: v.tipo || 'grade' },
+      { k: 'larg', l: 'Largura útil de trabalho (m)', v: v.larg != null ? String(v.larg).replace('.', ',') : '' },
+      { k: 'lt', l: 'Largura total / de transporte (m, opcional)', v: v.lt != null ? String(v.lt).replace('.', ',') : '' },
+      { k: 'serv', l: 'Serviço padrão', s: [['', '—']].concat(Object.keys(NOME).map(k => [k, NOME[k]])), v: v.serv || '' },
+      { k: 'cor', l: 'Cor do trajeto', c: 1, v: v.cor || '#e5c317' },
+      { k: 'obs', l: 'Observações (ex.: nº de discos, bicos, regulagem)', t: 1, v: v.obs }]);
+    if (!r) return null;
+    const larg = n2(r.larg);
+    if (!r.name.trim() || !(larg > 0)) { toast('Informe o nome e a largura útil.'); return null; }
+    return { name: r.name.trim(), tipo: r.tipo, larg, lt: n2(r.lt) > 0 ? n2(r.lt) : null, serv: r.serv || IMPL_S[r.tipo] || '', cor: r.cor, obs: r.obs };
+  }
+  function implList() {
+    return '<h2>Implementos</h2>' + (S.impls.map(i => '<div class="li"><div class="t"><b>' + esc(i.name) + '</b><small>' + esc(IMPL_T[i.tipo] || '') + ' · ' + fmt(i.larg, 1) + ' m útil' + (i.lt ? ' · ' + fmt(i.lt, 1) + ' m total' : '') + (i.serv ? ' · ' + esc(NOME[i.serv] || '') : '') + '</small></div><div class="acts"><button type="button" class="btn s" data-ie="' + i.id + '">Editar</button><button type="button" class="btn s dn" data-ix="' + i.id + '">Excluir</button></div></div>').join('') || '<div class="empty">Nenhum implemento salvo.</div>') +
+      '<div class="row" style="margin-top:12px"><button type="button" class="btn" data-x>Fechar</button><button type="button" class="btn pri" data-in>+ Novo implemento</button></div>';
+  }
+  async function implManage() {
+    const act = await vdlg(implList(), (d, done) => { d.onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.x != null) done(null); else if (b.dataset.in != null) done({ n: 1 }); else if (b.dataset.ie) done({ e: b.dataset.ie }); else if (b.dataset.ix) done({ x: b.dataset.ix }); }; });
+    if (!act) return;
+    if (act.n) { const r = await implDlg(); if (r) { const i = Object.assign({ id: uid() }, r); S.impls.push(i); S.lastImpl = i.id; } }
+    if (act.e) { const i = S.impls.find(x => x.id === act.e), r = await implDlg(i); if (r) Object.assign(i, r); }
+    if (act.x && confirm('Excluir este implemento? Os serviços já gravados não mudam.')) S.impls = S.impls.filter(x => x.id !== act.x);
+    save(); implOpts(); implApply(); implManage();
+  }
+  $('bImpl').onclick = implManage;
+
+  /* ---------- histórico de serviços ---------- */
+  function opRow(o) {
+    const col = o.color || COR[o.type] || '#888', aU = o.area || 0, aT = opAreaT(o), rep = Math.max(0, aT - aU), dur = o.dur || (o.fim - o.date), h = dur / 36e5;
+    const pqs = (o.pq || []).map(x => { const p = S.paddocks.find(q => q.id === x.id); if (!p) return ''; const pa = pArea(p.c); return esc(p.name) + ': ' + fmt(x.a / 1e4) + ' de ' + fmt(pa / 1e4) + ' ha (' + fmt(Math.min(100, x.a / pa * 100), 0) + '%)'; }).filter(Boolean).join(' · ');
+    const jp = !o.manual && hasJumps(o);
+    return '<div class="li"><span class="dot" style="background:' + col + '"></span><div class="t"><b>' + esc(NOME[o.type] || o.type) + '</b> · ' + new Date(o.date).toLocaleDateString('pt-BR') +
+      '<small>' + (o.manual ? 'Lançamento manual · ' + ha(aU) : 'Efetiva <b>' + ha(aU) + '</b> · Total trabalhado <b>' + ha(aT) + '</b>' + (rep > 50 ? ' (' + ha(rep) + ' de repasse)' : '')) + '</small>' +
+      '<small>' + esc(o.impl || 'sem implemento') + ' · ' + fmt(o.width || 0, 1) + ' m · ' + esc(o.oper || '—') + (!o.manual && h > 0 ? ' · ' + fmtDur(dur) + ' · ' + fmt(aU / 1e4 / h, 2) + ' ha/h' : '') + '</small>' +
+      (pqs ? '<small>' + pqs + '</small>' : '') + (jp ? '<small style="color:var(--dn)">⚠ Trajeto com saltos de GPS (linhas retas longas)</small>' : '') + '</div>' +
+      '<div class="acts">' + (o.manual ? '' : '<button class="btn s pri" data-oplay="' + o.id + '">▶ Rever percurso</button>') + '<button class="btn s" data-og="' + o.id + '">+ Gasto</button>' + (o.manual ? '' : '<button class="btn s" data-ocol="' + o.id + '">Cor</button>') + '<button class="btn s" data-h="' + o.id + '">' + (o.hide ? 'Mostrar' : 'Ocultar') + '</button>' + (jp ? '<button class="btn s" data-ofix="' + o.id + '">Corrigir saltos</button>' : '') + '<button class="btn s dn" data-do="' + o.id + '">Excluir</button></div></div>';
+  }
+  function renderOps() { $('lO').innerHTML = S.ops.slice().reverse().filter(o => S.filt[o.type] !== false).map(opRow).join('') || '<div class="empty">Nenhuma operação registrada.</div>'; }
+  document.body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-oplay],[data-ocol],[data-ofix]'); if (!b) return;
+    const o = S.ops.find(x => x.id === (b.dataset.oplay || b.dataset.ocol || b.dataset.ofix)); if (!o) return;
+    if (b.dataset.oplay) replayOpen(o);
+    if (b.dataset.ocol) { const r = await ask('Cor do trajeto', [{ k: 'c', l: 'Cor', c: 1, v: o.color || COR[o.type] }]); if (r) { o.color = r.c; save(); render(); } }
+    if (b.dataset.ofix && confirm('Separar o trajeto onde o GPS deu saltos e remover pontos soltos? Isso recalcula a área.')) fixJumps(o);
+  });
+  $('bCsv').onclick = () => dl('operacoes-' + day() + '.csv', '﻿data;servico;implemento;largura_m;operador;area_efetiva_ha;area_total_ha;repasse_ha;duracao_min;piquetes\n' + S.ops.map(o => { const aT = opAreaT(o); return [new Date(o.date).toLocaleString('pt-BR'), NOME[o.type] || o.type, o.impl, o.width, o.oper, (o.area / 1e4).toFixed(2).replace('.', ','), (aT / 1e4).toFixed(2).replace('.', ','), (Math.max(0, aT - o.area) / 1e4).toFixed(2).replace('.', ','), ((o.dur || (o.fim - o.date)) / 6e4).toFixed(0), pqNames(o)].map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(';'); }).join('\n'), 'text/csv');
+  const _dash = dash;
+  dash = function () { _dash(); const k = document.querySelector('#dash .kpis'); if (!k) return; const tT = S.ops.reduce((a, o) => a + opAreaT(o), 0), tU = S.ops.reduce((a, o) => a + o.area, 0); k.children[1].querySelector('small').textContent = 'ha efetivos trabalhados'; k.insertAdjacentHTML('beforeend', '<div class="kpi"><b>' + fmt(tT / 1e4, 1) + '</b><small>ha no total (com repasse)</small></div><div class="kpi"><b>' + fmt(Math.max(0, tT - tU) / 1e4, 1) + '</b><small>ha de repasse</small></div>'); };
+
+  /* =========================================================
+     7. REPLAY (como no Strava): play, pause, stop
+     ========================================================= */
+  let RP = null;
+  document.getElementById('mapw').insertAdjacentHTML('beforeend', '<div id="rpl"><div class="rh"><b id="rpT"></b><button id="rpX" title="Fechar">✕</button></div>' +
+    '<div class="rg"><div><b id="rpTime">0:00</b><small>tempo</small></div><div><b id="rpSpd">0,0</b><small>km/h</small></div><div><b id="rpPace">—</b><small>ritmo (min/ha)</small></div><div><b id="rpDist">0,00</b><small>km</small></div><div><b id="rpAU">0,00</b><small>ha efetivos</small></div><div><b id="rpAT">0,00</b><small>ha total</small></div></div>' +
+    '<input type="range" id="rpBar" min="0" max="1000" value="0" step="1">' +
+    '<div class="rb"><button id="rpPlay" class="pri">▶ Play</button><button id="rpStop">■ Stop</button><button id="rpSpdB">30×</button><button id="rpFol" class="on">⌖ Seguir</button></div></div>');
+  const SPEEDS = [1, 10, 30, 60, 120, 300];
+  async function unionCum(o) {
+    const tr = o.track, n = tr.length, w = o.width, f = LOC(tr[0][0], tr[0][1]), m = tr.map(q => f(q[0], q[1])), b = bbox(m, w), sc = Math.min(2, 1400 / Math.max(b[2] - b[0], b[3] - b[1], 1));
+    const c = document.createElement('canvas'); c.width = Math.ceil((b[2] - b[0]) * sc) + 2; c.height = Math.ceil((b[3] - b[1]) * sc) + 2;
+    const x = c.getContext('2d', { willReadFrequently: true }); x.lineWidth = w * sc; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = '#000';
+    const brk = new Set(o.seg || [0]), out = new Float64Array(n), pad = w * sc / 2 + 2, cnt = d => { let k = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 127) k++; return k; };
+    let tot = 0;
+    for (let i = 1; i < n; i++) {
+      if (!brk.has(i)) {
+        const X0 = (m[i - 1][0] - b[0]) * sc, Y0 = (m[i - 1][1] - b[1]) * sc, X1 = (m[i][0] - b[0]) * sc, Y1 = (m[i][1] - b[1]) * sc;
+        const bx = Math.max(0, Math.floor(Math.min(X0, X1) - pad)), by = Math.max(0, Math.floor(Math.min(Y0, Y1) - pad)), bw = Math.min(c.width - bx, Math.ceil(Math.abs(X1 - X0) + 2 * pad) + 1), bh = Math.min(c.height - by, Math.ceil(Math.abs(Y1 - Y0) + 2 * pad) + 1);
+        if (bw > 0 && bh > 0) { const a0 = cnt(x.getImageData(bx, by, bw, bh).data); x.beginPath(); x.moveTo(X0, Y0); x.lineTo(X1, Y1); x.stroke(); tot += (cnt(x.getImageData(bx, by, bw, bh).data) - a0) / sc / sc; }
+      }
+      out[i] = tot;
+      if (i % 300 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+    const k = o.area && tot ? o.area / tot : 1; for (let i = 0; i < n; i++) out[i] *= k;
+    return out;
+  }
+  async function replayOpen(o) {
+    if (T) return toast('Finalize a gravação antes.');
+    replayClose(); cancelDraw();
+    const tr = o.track, n = tr.length; if (n < 2) return;
+    toast('Preparando o replay…');
+    const brk = new Set(o.seg || [0]);
+    let times;
+    if (tr.every(q => q[2])) times = tr.map(q => q[2]);
+    else { const d = [0]; for (let i = 1; i < n; i++) d.push(d[i - 1] + (brk.has(i) ? 0 : dist(tr[i - 1], tr[i]))); const D = (o.fim > o.date ? o.fim - o.date : n * 2000), tot = d[n - 1] || 1; times = d.map(x => o.date + x / tot * D); }
+    const tl = [0], cd = [0], aT = [0];
+    for (let i = 1; i < n; i++) { let dt = times[i] - times[i - 1]; if (dt > 20000 || dt < 0) dt = 2000; tl.push(tl[i - 1] + dt); const d = brk.has(i) ? 0 : dist(tr[i - 1], tr[i]); cd.push(cd[i - 1] + d); aT.push(cd[i] * o.width); }
+    const spd = tr.map((q, i) => { if (q[3] != null) return q[3]; if (!i || brk.has(i)) return 0; const dt = (times[i] - times[i - 1]) / 1000; return dt > 0 ? dist(tr[i - 1], q) / dt : 0; });
+    const aU = await unionCum(o);
+    RP = { o, tl, cd, aT, aU, spd, t: 0, play: false, sp: S.rpSpd || 30, fol: true, idx: 0, pos: tr[0], last: 0 };
+    $('rpT').textContent = (NOME[o.type] || o.type) + ' · ' + new Date(o.date).toLocaleDateString('pt-BR') + (o.impl ? ' · ' + o.impl : '');
+    $('rpSpdB').textContent = RP.sp + '×'; $('rpFol').classList.add('on');
+    $('rpl').classList.add('on'); if (typeof sheet === 'function' && window._sh !== 0) { RP.sh = 1; sheet(0); }
+    fitPts(tr.map(q => [q[0], q[1]]));
+    rpUpd(); replayPlay(true);
+  }
+  function replayClose() { if (!RP) return; RP.play = false; if (RP.sh && typeof sheet === 'function') sheet(1); RP = null; $('rpl').classList.remove('on'); draw(); }
+  function replayPlay(on) { if (!RP) return; if (on && RP.t >= RP.tl[RP.tl.length - 1]) RP.t = 0; RP.play = on; RP.last = performance.now(); $('rpPlay').textContent = on ? '❚❚ Pause' : '▶ Play'; if (on) requestAnimationFrame(rpLoop); }
+  function rpLoop(now) {
+    if (!RP || !RP.play) return;
+    const dt = Math.min(250, now - RP.last); RP.last = now;
+    RP.t += dt * RP.sp;
+    const end = RP.tl[RP.tl.length - 1];
+    if (RP.t >= end) { RP.t = end; replayPlay(false); }
+    rpUpd(); requestAnimationFrame(rpLoop);
+  }
+  function rpUpd() {
+    const R = RP, tl = R.tl, tr = R.o.track, n = tl.length;
+    let lo = 0, hi = n - 1; while (lo < hi) { const md = (lo + hi + 1) >> 1; if (tl[md] <= R.t) lo = md; else hi = md - 1; }
+    const i = lo, j = Math.min(n - 1, i + 1), brk = R.o.seg && R.o.seg.includes(j);
+    const u = j > i && !brk ? Math.min(1, (R.t - tl[i]) / Math.max(1, tl[j] - tl[i])) : 0, L = (a, b) => a + (b - a) * u;
+    R.idx = i; R.pos = [L(tr[i][0], tr[j][0]), L(tr[i][1], tr[j][1])];
+    R.hdg = dist(tr[i], tr[j]) > .5 ? bearing(tr[i], tr[j]) : R.hdg;
+    const au = L(R.aU[i], R.aU[j]), at = L(R.aT[i], R.aT[j]), d = L(R.cd[i], R.cd[j]), v = R.spd[j] || 0;
+    $('rpTime').textContent = fmtDur(R.t); $('rpSpd').textContent = fmt(v * 3.6, 1);
+    $('rpPace').textContent = au > 100 ? fmt(R.t / 6e4 / (au / 1e4), 0) : '—';
+    $('rpDist').textContent = fmt(d / 1000, 2); $('rpAU').textContent = fmt(au / 1e4); $('rpAT').textContent = fmt(at / 1e4);
+    if (document.activeElement !== $('rpBar')) $('rpBar').value = Math.round(R.t / Math.max(1, tl[n - 1]) * 1000);
+    if (R.fol && !P.size) { V.lng = R.pos[0]; V.lat = R.pos[1]; }
+    draw();
+  }
+  function drawReplay(m) {
+    const R = RP, o = R.o, brk = o.seg && o.seg.includes(R.idx + 1);
+    drawTrack(o, m, R.idx, brk ? null : R.pos, true);
+    const a = sp(o.track[0][0], o.track[0][1]);
+    ctx.beginPath(); ctx.arc(a[0], a[1], 6, 0, 7); ctx.fillStyle = '#2ecc71'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+    drawBadge(sp(R.pos[0], R.pos[1]), S.meTrk && S.meTrk !== 'same' ? S.meTrk : (S.meTrk === 'same' && S.meIcon && S.meIcon !== 'ponto' ? S.meIcon : 'trator'), o.color || COR[o.type] || '#2f80ff', R.hdg != null ? R.hdg : null, 17);
+  }
+  $('rpPlay').onclick = () => replayPlay(!RP.play);
+  $('rpStop').onclick = () => { if (!RP) return; replayPlay(false); RP.t = 0; rpUpd(); };
+  $('rpX').onclick = replayClose;
+  $('rpSpdB').onclick = () => { const i = (SPEEDS.indexOf(RP.sp) + 1) % SPEEDS.length; RP.sp = SPEEDS[i]; S.rpSpd = RP.sp; $('rpSpdB').textContent = RP.sp + '×'; };
+  $('rpFol').onclick = () => { RP.fol = !RP.fol; $('rpFol').classList.toggle('on', RP.fol); if (RP.fol) rpUpd(); };
+  $('rpBar').oninput = () => { if (!RP) return; RP.t = $('rpBar').value / 1000 * RP.tl[RP.tl.length - 1]; rpUpd(); };
+  cv.addEventListener('pointermove', () => { if (RP && RP.fol && P.size === 1 && G && G.mv) { RP.fol = false; $('rpFol').classList.remove('on'); } });
+
+  /* =========================================================
+     8. TELA PRETA durante a gravação (economiza bateria, mantém o GPS)
+     ========================================================= */
+  document.body.insertAdjacentHTML('beforeend', '<div id="blk"><div class="bt">● Gravando</div><div class="bv" id="blkA">0,00 ha</div><div class="bs" id="blkS"></div><div class="bh">Toque duas vezes para voltar</div></div>');
+  let blkTap = 0;
+  $('blk').addEventListener('click', () => { const n = Date.now(); if (n - blkTap < 400) blackOff(); blkTap = n; });
+  function blackOn() { $('blk').classList.add('on'); blackUpd(); toast('Tela preta: o GPS continua gravando. Não bloqueie o celular.'); }
+  function blackOff() { $('blk').classList.remove('on'); }
+  function blackUpd() { if (!T || !$('blk').classList.contains('on')) return; $('blkA').textContent = fmt(T.area / 1e4) + ' ha'; $('blkS').textContent = (T.pause ? 'Pausado · ' : '') + fmt(T.areaT / 1e4) + ' ha total · ' + $('hTime').textContent + (GPS.accRaw != null ? ' · ±' + Math.round(GPS.accRaw) + ' m' : ''); }
+
+  /* =========================================================
+     9. MEDIÇÕES SALVAS
+     ========================================================= */
+  const _hm = hudMeas;
+  hudMeas = function () { let h = _hm(); if (MS && MS.m.length >= 2) h += '<div class="bt"><button data-ma="save14" style="background:#1f7a52">💾 Salvar esta medida</button></div>'; return h; };
+  $('mhud').addEventListener('click', e => { const b = e.target.closest('[data-ma="save14"]'); if (!b) return; e.stopPropagation(); measSave(); }, true);
+  async function measSave() {
+    const L = legs(); if (!L.length) return toast('Marque ao menos 2 pontos.');
+    const p = []; L.forEach((l, i) => l.p.forEach((q, j) => { if (i > 0 && j === 0) return; p.push([q[0], q[1]]); }));
+    const len = L.reduce((a, l) => a + l.len, 0), mk = MS.m.map(q => [q.g[0], q.g[1]]), area = mk.length >= 3 ? pArea(mk) : 0;
+    const r = await ask('Salvar medida (' + fmtD(len) + (area ? ' · ' + ha(area) : '') + ')', [{ k: 'n', l: 'Nome', v: 'Medida ' + (S.meas.length + 1) }, { k: 'obs', l: 'Observação', t: 1, v: '' }], 'Salvar');
+    if (!r) return;
+    S.meas.push({ id: uid(), name: r.n.trim() || 'Medida', obs: r.obs, p, mk, len, area, date: Date.now() }); save(); render(); toast('Medida salva em Itens do mapa › Medições.');
+  }
+  function drawSavedMeas() {
+    if (S.lay.me === false || !S.meas.length) return;
+    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    S.meas.forEach(x => {
+      if (x.hide || x.p.length < 2) return;
+      path(x.p); ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 5; ctx.stroke();
+      ctx.setLineDash([8, 6]); path(x.p); ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
+      x.mk.forEach(q => { const s = sp(q[0], q[1]); ctx.beginPath(); ctx.arc(s[0], s[1], 5, 0, 7); ctx.fillStyle = '#00e5ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); });
+      if (IK > .45) { const mid = midPt(x.p); lbl(x.name + ' · ' + fmtD(x.len) + (x.area ? ' · ' + ha(x.area) : ''), mid, '#00e5ff', -8, 1); }
+    });
+    ctx.restore();
+  }
+  function renderMeas() {
+    const L = $('lMe'); if (!L) return;
+    L.innerHTML = S.meas.map(x => '<div class="li"><span style="font-size:20px">📏</span><div class="t"><b>' + esc(x.name) + '</b><small>' + fmtD(x.len) + (x.area ? ' · área fechando ' + ha(x.area) : '') + ' · ' + new Date(x.date).toLocaleDateString('pt-BR') + (x.obs ? ' · ' + esc(x.obs) : '') + '</small></div><div class="acts"><button class="btn s" data-mev="' + x.id + '">Ver</button><button class="btn s" data-mer="' + x.id + '">Abrir na régua</button><button class="btn s" data-meh="' + x.id + '">' + (x.hide ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s" data-men="' + x.id + '">Nome</button><button class="btn s dn" data-mex="' + x.id + '">Excluir</button></div></div>').join('') || '<div class="empty">Nenhuma medição salva. Na régua, toque em “Salvar esta medida”.</div>';
+  }
+  document.body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-mev],[data-mer],[data-meh],[data-men],[data-mex]'); if (!b) return;
+    const d = b.dataset, x = S.meas.find(q => q.id === (d.mev || d.mer || d.meh || d.men || d.mex)); if (!x) return;
+    if (d.mev) fitPts(x.p);
+    if (d.mer) { measStart(); if (MS) { x.mk.forEach(g => MS.m.push({ g: g.slice() })); fitPts(x.p); hudUpd(1); draw(); } }
+    if (d.meh) { x.hide = !x.hide; save(); render(); }
+    if (d.men) { const r = await ask('Renomear medida', [{ k: 'n', l: 'Nome', v: x.name }, { k: 'o', l: 'Observação', t: 1, v: x.obs || '' }]); if (r && r.n.trim()) { x.name = r.n.trim(); x.obs = r.o; save(); render(); } }
+    if (d.mex && confirm('Excluir “' + x.name + '”?')) { UND = JSON.stringify(S); S.meas = S.meas.filter(q => q !== x); save(); render(); }
+  });
+  if ($('lRt')) $('lRt').insertAdjacentHTML('afterend', '<h3>Medições</h3><div id="lMe"></div>');
+
+  /* =========================================================
+     10. FERRAMENTAS: barra lateral, botão Criar e camadas
+     ========================================================= */
+  const UI = {
+    plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
+    loc: '<circle cx="12" cy="12" r="3.2" fill="currentColor"/><circle cx="12" cy="12" r="7.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/>',
+    layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5"/><path d="M3 17l9 5 9-5"/>',
+    fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    ruler: '<path d="M3 16.5L16.5 3 21 7.5 7.5 21z"/><path d="M7 12.5l2 2M9.8 9.7l1.4 1.4M12.6 6.9l2 2M15.4 4.1l1.4 1.4"/>',
+    panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18"/>',
+    poly: '<path d="M4.5 8l7.5-4.5 7.5 5-2 11H6.5z"/><circle cx="4.5" cy="8" r="1.6" fill="currentColor"/><circle cx="12" cy="3.5" r="1.6" fill="currentColor"/><circle cx="19.5" cy="8.5" r="1.6" fill="currentColor"/>',
+    house: '<path d="M3 11l9-7 9 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
+    terra: '<path d="M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/>',
+    restr: '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
+    line: '<path d="M2.5 15c3-6 5.5-6 8 0s5.5 6 11 -3"/>',
+    rline: '<path d="M2.5 15c3-6 5.5-6 8 0s5.5 6 11 -3"/><path d="M5 5l14 14"/>',
+    pin: '<path d="M12 21.5s-7-7.4-7-12.2a7 7 0 0 1 14 0c0 4.8-7 12.2-7 12.2z"/><circle cx="12" cy="9.3" r="2.5"/>',
+    walk: '<circle cx="13" cy="4" r="2"/><path d="M10 21l2.5-6 2.5 2.5V21M8 12l2.5-4.5h3.5l2 4 2.5 1M12.5 15l-1.5-4"/>',
+    route: '<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/>',
+    select: '<rect x="3.5" y="3.5" width="17" height="17" rx="1.5" stroke-dasharray="3 2.6"/>',
+    star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+    tractor: '<circle cx="7" cy="16.5" r="4"/><circle cx="18" cy="18" r="2.5"/><path d="M4 12V4.5h6l1 6.5h7.5a2 2 0 0 1 2 2V16M11 11H7.5"/>',
+    sprink: '<path d="M12 13v8M8 21h8"/><circle cx="12" cy="12" r="1.8"/><path d="M7.5 9a6.3 6.3 0 0 1 9 0M4.6 6a10.4 10.4 0 0 1 14.8 0"/>',
+    coord: '<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>'
+  };
+  const ui = (k, sz) => '<svg viewBox="0 0 24 24" width="' + (sz || 22) + '" height="' + (sz || 22) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + UI[k] + '</svg>';
+  document.getElementById('mapw').insertAdjacentHTML('beforeend',
+    '<div id="rail"><button data-r="layers" title="Camadas e tipo de mapa">' + ui('layers') + '</button><span class="sep zb"></span><button data-r="zi" class="zb" title="Aproximar">' + ui('plus') + '</button><button data-r="zo" class="zb" title="Afastar">' + ui('minus') + '</button><span class="sep"></span><button data-r="loc" id="rLoc" title="Minha posição">' + ui('loc') + '</button><button data-r="fit" title="Ver tudo">' + ui('fit') + '</button><button data-r="ruler" id="rRul" title="Régua">' + ui('ruler') + '</button><button data-r="panel" title="Mostrar/ocultar o painel">' + ui('panel') + '</button></div>' +
+    '<button id="fabC" title="Criar">' + ui('plus', 26) + '<span>Criar</span></button>' +
+    '<div id="mchip"><span id="mcT"></span><button id="mcX" title="Sair da ferramenta">✕</button></div>' +
+    '<div id="lpop"></div>');
+  const RA = { zi: () => $('bZi').click(), zo: () => $('bZo').click(), loc: () => $('bLoc').click(), fit: () => $('bFit').click(), ruler: () => useTool(mode === 'meas' ? 'nav' : 'd'), panel: () => $('bExp').click(), layers: () => lpopToggle() };
+  $('rail').onclick = e => { const b = e.target.closest('[data-r]'); if (b) RA[b.dataset.r](); };
+
+  const TILES = [
+    ['Áreas', [['poly', 'Piquete', () => useTool('p')], ['house', 'Estrutura', () => useTool('e')], ['terra', 'Terra / fazenda', () => useTool('t')], ['restr', 'Área restrita', () => useTool('r')]]],
+    ['Linhas', [['line', 'Tubulação / fiação', () => useTool('l')], ['sprink', 'Linha de aspersores', () => useTool('a')], ['rline', 'Linha restrita', () => useTool('rl')]]],
+    ['Pontos', [['pin', 'Marcador', () => useTool('m')], ['star', 'Salvar minha posição', () => $('bCoGps').click()], ['coord', 'Salvar ponto do mapa', () => $('bCoMap').click()]]],
+    ['GPS e medição', [['tractor', 'Serviço do trator', () => { tabGo('trk'); }], ['route', 'Gravar percurso', () => rtStart()], ['walk', 'Demarcar andando', () => useTool('w')], ['ruler', 'Régua', () => useTool('d')], ['select', 'Selecionar vários', () => useTool('s')]]]
+  ];
+  document.body.insertAdjacentHTML('beforeend', '<dialog id="csheet"><div class="ch"><b>Criar</b><button type="button" id="csX">✕</button></div>' + TILES.map((g, gi) => '<h4>' + g[0] + '</h4><div class="ctg">' + g[1].map((t, ti) => '<button type="button" data-ct="' + gi + ':' + ti + '">' + ui(t[0], 26) + '<span>' + t[1] + '</span></button>').join('') + '</div>').join('') + '</dialog>');
+  $('fabC').onclick = () => { if (T) return toast('Finalize a gravação antes.'); $('csheet').showModal(); };
+  $('csX').onclick = () => $('csheet').close();
+  $('csheet').onclick = e => { if (e.target === $('csheet')) return $('csheet').close(); const b = e.target.closest('[data-ct]'); if (!b) return; const [g, t] = b.dataset.ct.split(':').map(Number); $('csheet').close(); setTimeout(() => TILES[g][1][t][2](), 60); };
+  function tabGo(t) { const b = document.querySelector('.tabs button[data-t="' + t + '"]'); if (b && !b.classList.contains('on')) b.click(); if (typeof sheet === 'function' && window._sh === 0) sheet(1); }
+
+  const LAYK = [['p', 'Piquetes'], ['e', 'Estruturas'], ['m', 'Marcadores'], ['l', 'Linhas'], ['o', 'Serviços do trator'], ['r', 'Restrições'], ['me', 'Medições salvas']];
+  function lpopHtml() {
+    return '<div class="lh"><b>Mapa</b><button data-lp="x">✕</button></div><div class="seg">' + [['sat', 'Satélite'], ['hyb', 'Híbrido'], ['osm', 'Mapa']].map(b => '<button data-lp="bm:' + b[0] + '" class="' + (bm === b[0] ? 'on' : '') + '">' + b[1] + '</button>').join('') + '</div>' +
+      '<div class="lh2">Mostrar no mapa</div><div class="chips">' + LAYK.map(k => '<div class="chip ' + (S.lay[k[0]] === false ? 'off' : '') + '" data-lp="lay:' + k[0] + '">' + k[1] + '</div>').join('') + '<div class="chip ' + (S.dimAll ? '' : 'off') + '" data-lp="dim">Medidas dos lados</div></div>' +
+      '<div class="lh2">Sobreposição do trajeto</div><div class="seg">' + [[.3, 'Clara'], [.4, 'Média'], [.55, 'Forte']].map(v => '<button data-lp="ov:' + v[0] + '" class="' + ((S.ovA || .4) === v[0] ? 'on' : '') + '">' + v[1] + '</button>').join('') + '</div>' +
+      '<div class="lb"><button data-lp="me">🎨 Ícone da minha posição</button><button data-lp="gps">🛰 ' + (S.gpsAuto === false ? 'Ligar' : 'Não ligar') + ' o GPS ao abrir</button><button data-lp="perm">🔓 Parar de pedir a localização</button><button data-lp="gry">🩹 Imagem cinza ou borrada</button></div>';
+  }
+  function lpopToggle(f) { const p = $('lpop'), on = f != null ? f : !p.classList.contains('on'); p.classList.toggle('on', on); if (on) p.innerHTML = lpopHtml(); }
+  $('lpop').onclick = e => {
+    const b = e.target.closest('[data-lp]'); if (!b) return; const [a, v] = b.dataset.lp.split(':');
+    if (a === 'x') return lpopToggle(false);
+    if (a === 'bm') document.querySelector('#bm [data-b="' + v + '"]').click();
+    if (a === 'lay') { S.lay[v] = S.lay[v] === false; save(); render(); }
+    if (a === 'dim') { S.dimAll = !S.dimAll; save(); render(); }
+    if (a === 'ov') { S.ovA = +v; save(); }
+    if (a === 'me') { lpopToggle(false); return meDlg(); }
+    if (a === 'gps') { S.gpsAuto = S.gpsAuto === false; save(); if (S.gpsAuto) gpsAuto(); }
+    if (a === 'perm') { lpopToggle(false); return permHelp(true); }
+    if (a === 'gry') { lpopToggle(false); return $('bGry').click(); }
+    draw(); $('lpop').innerHTML = lpopHtml();
+  };
+
+  const KN = { p: 'Novo piquete', e: 'Nova estrutura', l: 'Nova linha', a: 'Linha de aspersores', r: 'Área restrita', rl: 'Linha restrita', t: 'Terra / fazenda' };
+  function chipUpd() {
+    let t = '';
+    if (mode === 'poly') t = (KN[drawKind] || 'Desenho') + (WK ? ' · andando com GPS' : ' · toque nos pontos');
+    else if (mode === 'point') t = 'Novo marcador · toque no mapa';
+    else if (mode === 'meas') t = 'Régua';
+    else if (mode === 'sel') t = 'Selecionar';
+    else if (mode === 'shift') t = 'Mover / alinhar';
+    else if (mode === 'edit') t = 'Editando forma';
+    else if (mode === 'mvpt') t = 'Movendo marcador';
+    const on = !!t && !T;
+    $('mchip').classList.toggle('on', on); if (on) $('mcT').textContent = t;
+    window.BANY = on ? 54 : 12;
+    $('rRul').classList.toggle('on', mode === 'meas'); $('rLoc').classList.toggle('on', !!GPS.fol); $('rLoc').classList.toggle('live', GPS.id != null);
+    const rec = !!(T || RP), mh = $('mhud').style.display === 'block'; $('live').style.visibility = rec || mh ? 'hidden' : ''; $('coord').style.visibility = rec ? 'hidden' : '';
+    const busy = ['dbar', 'sbar', 'hud', 'rhud', 'rpl'].some(id => { const el = $(id); return el && el.offsetParent; }) || !!t;
+    $('fabC').classList.toggle('hide', busy);
+  }
+  $('mcX').onclick = () => { if (mode === 'sel') $('bSel').click(); else useTool('nav'); };
+  setInterval(chipUpd, 300);
+
+  /* ---------- organização do painel lateral ---------- */
+  {
+    // a lista de ferramentas do painel continua, mas com o mesmo visual do botão Criar
+    const g = document.querySelector('#s-map details.grp');
+    if (g) { g.querySelector('summary').textContent = '➕ Criar (também no botão verde do mapa)'; g.open = false; }
+    const dataBox = $('bBk') && $('bBk').parentNode;
+    if (dataBox) dataBox.insertAdjacentHTML('afterend', '<div class="row"><button class="btn" id="bBkA">↺ Restaurar backup automático</button></div>');
+    if ($('bBkA')) $('bBkA').onclick = bkRestore;
+  }
+
+  /* =========================================================
+     11. CSS
+     ========================================================= */
+  css(`
+#tbar,#bm,#mapw>.fab{display:none!important}
+#rail{position:absolute;right:10px;top:10px;z-index:6;display:flex;flex-direction:column;gap:6px;background:rgba(16,24,19,.86);border-radius:14px;padding:6px;box-shadow:0 2px 10px #0007;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#rail button{width:42px;height:42px;border:0;border-radius:10px;background:transparent;color:#fff;display:flex;align-items:center;justify-content:center;padding:0}
+#rail button:active{background:#ffffff22}#rail button.on{background:var(--ac);color:#fff}#rail button.live{color:#7dc4ff}#rail button.on.live{color:#fff}
+#rail .sep{height:1px;background:#ffffff26;margin:0 6px}
+@media(pointer:coarse){#rail .zb{display:none}}
+#hud{z-index:8!important}
+#fabC{position:absolute;right:12px;bottom:calc(14px + env(safe-area-inset-bottom,0px));z-index:6;height:54px;padding:0 18px 0 14px;border:0;border-radius:27px;background:var(--ac);color:#fff;font-weight:700;font-size:15px;display:flex;align-items:center;gap:6px;box-shadow:0 4px 14px #0008}
+#fabC.hide{display:none}
+#mchip{position:absolute;left:10px;top:10px;right:72px;z-index:6;display:none;align-items:center;gap:8px}
+#mchip.on{display:flex}#mchip #mcT{background:rgba(16,24,19,.9);color:#fff;font-weight:700;padding:10px 14px;border-radius:12px;box-shadow:0 2px 8px #0007;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#mchip button{flex:none;width:40px;height:40px;border:0;border-radius:12px;background:#ff5a4d;color:#fff;font-weight:800;box-shadow:0 2px 8px #0007}
+#mhud{top:62px!important}#live{max-width:calc(100% - 90px)!important}
+#lpop{position:absolute;right:66px;top:10px;z-index:7;display:none;width:min(300px,calc(100% - 86px));max-height:calc(100% - 20px);overflow:auto;background:var(--pn);color:var(--ink);border-radius:14px;padding:12px;box-shadow:0 6px 20px #0009}
+#lpop.on{display:block}#lpop .lh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}#lpop .lh button{border:0;background:none;font-size:18px;color:var(--mut)}
+#lpop .lh2{font-size:12px;color:var(--mut);margin:10px 0 6px;font-weight:600}
+#lpop .seg{display:flex;background:var(--bg);border-radius:10px;padding:3px;gap:3px}#lpop .seg button{flex:1;border:0;background:none;padding:8px 4px;border-radius:8px;font-weight:600;color:var(--mut)}#lpop .seg button.on{background:var(--ac);color:#fff}
+#lpop .lb{display:grid;gap:6px;margin-top:12px}#lpop .lb button{border:1px solid var(--ln);background:var(--pn);border-radius:10px;padding:10px;text-align:left;font-weight:600}
+#csheet{padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px));width:min(560px,100vw);max-width:100vw;margin:auto auto 0;border-radius:18px 18px 0 0}
+#csheet .ch{display:flex;justify-content:space-between;align-items:center}#csheet .ch b{font-size:18px}#csheet .ch button{border:0;background:var(--bg);width:36px;height:36px;border-radius:18px;font-size:16px;color:var(--ink)}
+#csheet h4{margin:14px 0 8px;font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.ctg{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.ctg button{border:1px solid var(--ln);background:var(--pn);color:var(--ink);border-radius:14px;padding:12px 4px 10px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;font-weight:600;line-height:1.15;min-height:82px}
+.ctg button svg{color:var(--ac)}.ctg button:active{background:var(--ac2)}
+@media(max-width:380px){.ctg{grid-template-columns:repeat(3,1fr)}}
+#vdlg{width:min(94vw,460px)}#vdlg p,#vdlg li{font-size:14px}
+.mkg{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:6px;margin-bottom:10px;max-height:46vh;overflow:auto;padding:2px}
+.mkb{border:2px solid var(--ln);background:var(--pn);color:var(--ink);border-radius:12px;padding:8px 4px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;line-height:1.15;font-weight:600}
+.mkb svg{width:38px;height:38px}.mkb.on{border-color:var(--ac);background:var(--ac2)}
+.sw{display:flex;gap:8px;flex-wrap:wrap}.sw button{width:34px;height:34px;border-radius:17px;border:2px solid var(--ln)}.sw button.on{outline:3px solid var(--ac);outline-offset:2px}
+label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px;margin-top:8px}label.ck input{width:auto}
+.ico{display:inline-block;flex:none}.ico svg{width:100%;height:100%}.lico{display:flex}
+#hud .rec{gap:6px}#hud .hb{display:flex;gap:6px}#hud .hb button{background:#ffffff26;border:0;color:#fff;border-radius:8px;padding:8px 10px;font-weight:700}#hud #bStop{background:#ff5a4d}
+#hWarn{margin-top:6px;font-size:12px;color:#ffd54f;min-height:0}#hWarn:empty{display:none}
+#rpl{position:absolute;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:7;display:none;background:rgba(14,26,19,.95);color:#fff;border-radius:16px;padding:12px 14px;box-shadow:0 6px 18px #000a}
+#rpl.on{display:block}#rpl .rh{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}#rpl .rh b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#rpl .rh button{border:0;background:#ffffff22;color:#fff;width:32px;height:32px;border-radius:16px}
+#rpl .rg{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;text-align:center}#rpl .rg b{display:block;font-size:18px}#rpl .rg small{font-size:10.5px;opacity:.7}
+#rpBar{width:100%;margin:10px 0 8px;padding:0;accent-color:#4fc08a;background:transparent;border:0}
+#rpl .rb{display:flex;gap:6px}#rpl .rb button{flex:1;border:0;border-radius:10px;padding:10px 4px;background:#ffffff1f;color:#fff;font-weight:700}#rpl .rb button.pri{background:#1f7a52}#rpl .rb button.on{background:#2f80ff}
+@media(max-width:600px){#rpl .rg{grid-template-columns:repeat(3,1fr)}#rpl .rg b{font-size:16px}}
+#ldov{position:fixed;inset:0;z-index:9998;background:rgba(10,20,14,.82);color:#fff;display:flex;align-items:center;justify-content:center;text-align:center}#ldov b{display:block;font-size:18px;margin-bottom:6px}#ldov small{opacity:.75}
+#blk{position:fixed;inset:0;z-index:10000;background:#000;color:#9be7b4;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;user-select:none;-webkit-user-select:none}
+#blk.on{display:flex}#blk .bt{color:#ff6b5e;font-weight:700}#blk .bv{font-size:44px;font-weight:800}#blk .bs{opacity:.75}#blk .bh{position:absolute;bottom:40px;opacity:.45;font-size:13px}
+`);
+
+  /* ---------- liga tudo ---------- */
+  const _r14 = render;
+  render = function () { _r14(); try { renderOps(); renderMeas(); implOpts(); } catch (e) { console.error(e); } };
+  const _p14 = paint;
+  paint = function () { _p14(); try { drawSavedMeas(); drawMe(); } catch (e) { console.error(e); } };
+  $('trkAcc').value = String(S.trkAcc || 15);
+  implOpts(); implApply();
+  if (window.LOADED) onLoaded();
+  else {
+    window.addEventListener('gleba:loaded', () => { const o = $('ldov'); if (o) o.remove(); onLoaded(); }, { once: true });
+    // enquanto o banco não responde, bloqueia a edição (nada que você fizer agora se perderia)
+    setTimeout(() => { if (!window.LOADED && !$('ldov')) document.body.insertAdjacentHTML('beforeend', '<div id="ldov"><div><b>Carregando seus dados…</b><small>Aguarde. Nada é gravado até terminar.</small></div></div>'); }, 1200);
+  }
+  render(); draw();
+})();

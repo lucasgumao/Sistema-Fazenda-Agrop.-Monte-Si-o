@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d6b49"/><stop offset="1" stop-color="#0e2a1d"/></linearGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbf6e6"/><stop offset="1" stop-color="#e9dfc2"/></linearGradient>
+    <clipPath id="win"><circle cx="512" cy="410" r="168"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- lavoura em curvas de nível -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M-40 760 C 220 680 420 700 560 760 S 900 850 1080 780" stroke="#2f8f5f" stroke-width="54"/>
+    <path d="M-40 860 C 220 780 420 800 560 860 S 900 950 1080 880" stroke="#c9a227" stroke-width="54"/>
+    <path d="M-40 960 C 220 880 420 900 560 960 S 900 1050 1080 980" stroke="#2f8f5f" stroke-width="54"/>
+  </g>
+  <!-- marcador -->
+  <path d="M512 876C512 876 262 600 262 410a250 250 0 0 1 500 0c0 190-250 466-250 466z" fill="url(#pin)"/>
+  <g clip-path="url(#win)">
+    <rect x="300" y="200" width="430" height="430" fill="#3fa36a"/>
+    <path d="M300 395 L520 360 L730 410 V630 H300z" fill="#e0b52e"/>
+    <path d="M520 200 L505 640" stroke="#fbf6e6" stroke-width="16"/>
+    <path d="M300 395 L520 360 L730 410" stroke="#fbf6e6" stroke-width="16" fill="none"/>
+    <g stroke="#c49a1f" stroke-width="9" opacity=".7"><path d="M330 450 L500 420M330 500 L500 470M330 550 L500 520M330 600 L500 570"/></g>
+    <g stroke="#2f8f5f" stroke-width="9" opacity=".8"><path d="M560 230 L560 360M610 230 L610 372M660 230 L660 384M710 230 L710 396"/></g>
+  </g>
+  <circle cx="512" cy="410" r="168" fill="none" stroke="#17392a" stroke-width="14"/>
+</svg>
