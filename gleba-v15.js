@@ -12,6 +12,7 @@
    - ocultar nomes: por item, por grupo ou todos (marcadores / linhas)
    - grupos de itens (pastas) com mostrar/ocultar, ver no mapa e excluir
    - subseções de "Itens do mapa" recolhíveis
+   - versão limpa: só as demarcações (botão na barra lateral ou tecla H)
    Roda depois do gleba-v14.js e usa o que ele exporta em window.G14.
    ===================================================================== */
 (function () {
@@ -114,8 +115,9 @@
      3. NOMES NO MAPA: por item, por grupo ou todos
      ========================================================= */
   const grpOf = o => o && o.gid && S.groups.find(g => g.id === o.gid);
+  window.cleanOn = () => !!S.clean;
   window.lblOff = (o, k) => {
-    if (o.hName) return true;
+    if (S.clean || o.hName) return true;
     const g = grpOf(o); if (g && g.hn) return true;
     if (k === 'l' && S.lNames === false) return true;
     if (k === 'm' && S.mNames === false) return true;
@@ -129,6 +131,8 @@
   const PPOS = new Map();
   window.ptScr = p => { const q = PPOS.get(p.id); return q ? [q[0], q[1]] : sp(p.lng, p.lat); };
   const ptOn = p => !(p.hide || !lOn(p) || S.lay.m === false || S.fm[p.type] === false);
+  // versão limpa: marcador vira pontinho (ou some); de longe continua sumindo como antes
+  window.ptVis2 = p => { const v = X14.ptVis(p); if (!S.clean || !v) return v; return S.cleanM === 'off' ? null : { dot: 1, clean: 1 }; };
   // juntos = a menos de 1,5 m do primeiro do grupo (não encadeia linhas de aspersores)
   function clusters(pts) {
     const cell = 1.6e-5, M = new Map(), out = [], seen = new Set(), key = (x, y) => x + ':' + y;
@@ -148,9 +152,9 @@
   }
   function drawOne(q, s, labs, m) {
     const p = q.p, v = q.v, mk = X14.mkOf(p.type);
-    if (p.r && V.z >= 16) { ctx.beginPath(); ctx.arc(q.s[0], q.s[1], p.r / m, 0, 7); ctx.fillStyle = 'rgba(0,166,166,.15)'; ctx.fill(); ctx.strokeStyle = 'rgba(0,166,166,.6)'; ctx.lineWidth = 1; ctx.stroke(); }
+    if (p.r && V.z >= 16 && !S.clean) { ctx.beginPath(); ctx.arc(q.s[0], q.s[1], p.r / m, 0, 7); ctx.fillStyle = 'rgba(0,166,166,.15)'; ctx.fill(); ctx.strokeStyle = 'rgba(0,166,166,.6)'; ctx.lineWidth = 1; ctx.stroke(); }
     PPOS.set(p.id, s);
-    if (v.dot) { ctx.beginPath(); ctx.arc(s[0], s[1], p.type === 'aspersor' ? 3.5 : 5, 0, 7); ctx.fillStyle = mk[0]; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke(); return; }
+    if (v.dot) { ctx.beginPath(); ctx.arc(s[0], s[1], v.clean ? (p.type === 'aspersor' ? 2.5 : 3.5) : p.type === 'aspersor' ? 3.5 : 5, 0, 7); ctx.fillStyle = mk[0]; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke(); return; }
     const im = X14.svgImg('pin:' + p.type, glyphSvg(mk[1], mk[0], 'pin'));
     if (im.ok) ctx.drawImage(im, s[0] - v.w / 2, s[1] - v.h, v.w, v.h);
     if (v.label && !lblOff(p, 'm')) labs.push({ p, s, pri: MK_PRI[p.type] || 3 });
@@ -160,12 +164,12 @@
     sortL(S.points).forEach(p => {
       if (!ptOn(p)) return; const s = sp(p.lng, p.lat);
       if (s[0] < -120 || s[1] < -120 || s[0] > W + 120 || s[1] > H + 160) return;
-      const v = X14.ptVis(p); if (v) vis.push({ p, s, v });
+      const v = ptVis2(p); if (v) vis.push({ p, s, v });
     });
     const by = new Map(vis.map(q => [q.p, q]));
     clusters(vis.map(q => q.p)).forEach(g => {
       const it = g.map(p => by.get(p));
-      if (it.length === 1) return drawOne(it[0], it[0].s, labs, m);
+      if (it.length === 1 || S.clean) { it.forEach(q => drawOne(q, q.s, labs, m)); return; }
       it.sort((a, b) => (MK_PRI[a.p.type] || 3) - (MK_PRI[b.p.type] || 3) || String(a.p.name).localeCompare(String(b.p.name)));
       const c = it[0].s, n = it.length, full = it.some(q => !q.v.dot), info = { n, ids: it.map(q => q.p), dot: !full };
       it.forEach(q => CL.set(q.p.id, info));
@@ -664,6 +668,21 @@
   });
 
   /* =========================================================
+     10b. VERSÃO LIMPA: só as demarcações (sem nomes, ícones de áreas e pinos)
+     Camadas, categorias, grupos e itens ocultos continuam valendo.
+     ========================================================= */
+  const CLN = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8l7-4.5 9 4-2.5 12h-11z"/><path d="M11 3.5l-1.6 16.5" stroke-dasharray="2.4 2.4"/></svg>';
+  $('rail').querySelector('[data-r="layers"]').insertAdjacentHTML('afterend', '<button id="rClean" title="Versão limpa: só as demarcações (H)">' + CLN + '</button>');
+  function setClean(on) {
+    S.clean = !!on; save(); $('rClean').classList.toggle('on', S.clean); draw();
+    toast(S.clean ? 'Versão limpa: só as demarcações. Toque de novo para voltar.' : 'Versão completa: nomes e ícones de volta.');
+  }
+  $('rClean').onclick = () => setClean(!S.clean);
+  addEventListener('keydown', e => { const t = document.activeElement && document.activeElement.tagName; if (/INPUT|TEXTAREA|SELECT/.test(t) || e.ctrlKey || e.metaKey || e.altKey || qa('dialog[open]').length) return; if (e.key === 'h' || e.key === 'H') { e.preventDefault(); setClean(!S.clean); } });
+  // ícone da área (piquete/estrutura) some na versão limpa
+  { const f = window.drawFnV14; window.drawFnV14 = function () { if (S.clean) return; return f.apply(this, arguments); }; }
+
+  /* =========================================================
      11. PAINEL DE CAMADAS: nomes e nitidez
      ========================================================= */
   const lpG = X14.lpop.get();
@@ -674,12 +693,17 @@
     const A = '<div class="lh2">Mostrar no mapa</div>', B = '<div class="lh2">Sobreposição do trajeto</div>';
     h = h.includes(A) ? h.replace(A, nit + A) : h + nit;
     h = h.includes(B) ? h.replace(B, nms + B) : h + nms;
-    return h;
+    const cl = '<div class="lh2">Versão limpa</div><div class="seg"><button data-lp="cl:0" class="' + (S.clean ? '' : 'on') + '">Completa</button><button data-lp="cl:1" class="' + (S.clean ? 'on' : '') + '">Só demarcações</button></div>' +
+      (S.clean ? '<div class="lh2">Marcadores na versão limpa</div><div class="seg"><button data-lp="cm:dot" class="' + (S.cleanM !== 'off' ? 'on' : '') + '">Pontinhos</button><button data-lp="cm:off" class="' + (S.cleanM === 'off' ? 'on' : '') + '">Ocultos</button></div>' : '');
+    const M = '<div class="lh2">Mostrar no mapa</div>';
+    return h.includes(M) ? h.replace(M, cl + M) : h + cl;
   });
   $('lpop').addEventListener('click', e => {
-    const b = e.target.closest('[data-lp^="nm:"],[data-lp^="mq:"]'); if (!b) return; e.stopPropagation();
+    const b = e.target.closest('[data-lp^="nm:"],[data-lp^="mq:"],[data-lp^="cl:"],[data-lp^="cm:"]'); if (!b) return; e.stopPropagation();
     const [a, v] = b.dataset.lp.split(':');
-    if (a === 'nm') { const k = v === 'm' ? 'mNames' : 'lNames'; S[k] = S[k] === false; toast((v === 'm' ? 'Nomes dos marcadores ' : 'Nomes das linhas ') + (S[k] === false ? 'ocultos.' : 'visíveis.')); }
+    if (a === 'cl') { setClean(v === '1'); $('lpop').innerHTML = X14.lpop.get()(); return; }
+    if (a === 'cm') S.cleanM = v;
+    else if (a === 'nm') { const k = v === 'm' ? 'mNames' : 'lNames'; S[k] = S[k] === false; toast((v === 'm' ? 'Nomes dos marcadores ' : 'Nomes das linhas ') + (S[k] === false ? 'ocultos.' : 'visíveis.')); }
     else { S.mq = +v; if ($('mqSel')) $('mqSel').value = v; toast(['Econômica: gasta menos dados.', 'Equilibrada.', 'Máxima: a imagem usa toda a resolução da tela.'][+v]); }
     save(); draw(); $('lpop').innerHTML = X14.lpop.get()();
   }, true);
@@ -743,7 +767,7 @@ label.ck.ser{align-items:flex-start;background:var(--ac2);border-radius:10px;pad
 
   /* ---------- liga tudo ---------- */
   const _r = render;
-  render = function () { _r(); try { grpSecInit(); renderGrp(); hideGrouped(); colInit(); if ($('mqSel')) $('mqSel').value = String(mq()); } catch (e) { console.error(e); } };
+  render = function () { _r(); try { $('rClean').classList.toggle('on', !!S.clean); grpSecInit(); renderGrp(); hideGrouped(); colInit(); if ($('mqSel')) $('mqSel').value = String(mq()); } catch (e) { console.error(e); } };
   window.addEventListener('gleba:loaded', () => { ns(); render(); });
   render(); draw();
 })();

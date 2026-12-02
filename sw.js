@@ -1,4 +1,4 @@
-const C='gleba-v15a';
+const C='gleba-v15b';
 const ARQ=['./','./index.html','./manifest.webmanifest','./gleba-icons.js','./gleba-v14.js','./gleba-v15.js','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png','./icons/favicon-32.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(ARQ)).catch(()=>0));self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>clients.claim())));
