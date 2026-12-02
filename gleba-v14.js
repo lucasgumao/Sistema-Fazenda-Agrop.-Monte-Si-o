@@ -468,7 +468,7 @@
   renderPts = function () {
     const row = p => '<div class="li"><span class="lico">' + icoHtml(p.type) + '</span><div class="t"><b>' + esc(p.name) + '</b><small>' + esc(mkOf(p.type)[2]) + (p.obs ? ' · ' + esc(p.obs) : '') + '</small></div><div class="acts"><button class="btn s" data-zp="' + p.id + '">Ver</button><button class="btn s" data-mm="' + p.id + '">Mover</button><button class="btn s" data-me="' + p.id + '">Editar</button><button class="btn s" data-mh="' + p.id + '">' + (p.hide ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s dn" data-dpt="' + p.id + '">Excluir</button></div></div>', grp = {};
     S.points.forEach(p => { if (p.grp) (grp[p.grp] = grp[p.grp] || []).push(p); });
-    $('lPt').innerHTML = S.points.filter(p => !p.grp).map(row).join('') + Object.keys(grp).map(id => { const g = grp[id], nm = g[0].name.replace(/\s*\d+$/, ''); return '<div class="li"><span class="lico">' + icoHtml(g[0].type) + '</span><div class="t"><b>' + esc(nm) + '</b><small>' + g.length + ' pontos · ' + esc(mkOf(g[0].type)[2]) + (g[0].r ? ' · alcance ' + g[0].r + ' m' : '') + '</small></div><div class="acts"><button class="btn s" data-gz="' + id + '">Ver</button><button class="btn s" data-gh="' + id + '">' + (g.every(p => p.hide) ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s" data-gr="' + id + '">Nome / alcance</button><button class="btn s dn" data-gx="' + id + '">Excluir tudo</button></div><details style="width:100%"><summary style="color:var(--mut);cursor:pointer">Ver os ' + g.length + ' pontos</summary>' + g.map(row).join('') + '</details></div>'; }).join('') || '<div class="empty">Nenhum marcador. Use ＋ Criar › Marcador.</div>';
+    $('lPt').innerHTML = S.points.filter(p => !p.grp).map(row).join('') + Object.keys(grp).map(id => { const g = grp[id], nm = g[0].gn || g[0].name.replace(/\s*\d+$/, ''); return '<div class="li"><span class="lico">' + icoHtml(g[0].type) + '</span><div class="t"><b>' + esc(nm) + '</b><small>' + g.length + ' pontos · ' + esc(mkOf(g[0].type)[2]) + (g[0].r ? ' · alcance ' + g[0].r + ' m' : '') + '</small></div><div class="acts"><button class="btn s" data-gz="' + id + '">Ver</button><button class="btn s" data-gh="' + id + '">' + (g.every(p => p.hide) ? 'Mostrar' : 'Ocultar') + '</button><button class="btn s" data-gr="' + id + '">Nome / alcance</button><button class="btn s dn" data-gx="' + id + '">Excluir tudo</button></div><details style="width:100%"><summary style="color:var(--mut);cursor:pointer">Ver os ' + g.length + ' pontos</summary>' + g.map(row).join('') + '</details></div>'; }).join('') || '<div class="empty">Nenhum marcador. Use ＋ Criar › Marcador.</div>';
   };
 
   /* ---------- diálogo genérico ---------- */
@@ -491,20 +491,25 @@
       '<label style="margin-top:8px">Camada</label><select name="l">' + S.layers.map(x => '<option value="' + x.id + '"' + ((v.layer || S.al || 'l0') === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>' +
       '<label style="margin-top:8px">Observações</label><textarea name="o">' + esc(v.obs || '') + '</textarea>' +
       '<label class="ck"><input type="checkbox" name="so"' + (v.sObs ? ' checked' : '') + '> Mostrar as observações no mapa</label>' +
+      '<label class="ck"><input type="checkbox" name="hn"' + (v.hName ? ' checked' : '') + '> Ocultar o nome no mapa</label>' +
+      (window.G15grpSel ? G15grpSel(v.gid) : '') +
+      (p ? '' : '<label class="ck ser"><input type="checkbox" name="ser"> <span><b>Modo série</b><small>Depois de salvar, cada toque no mapa cria outro deste tipo, com o nome numerado. Sem perguntar de novo.</small></span></label>') +
       '<div class="row" style="margin-top:12px"><button type="button" class="btn" data-x>Cancelar</button><button type="submit" class="btn pri">Salvar</button></div></form>', (d, done) => {
         const nm = d.querySelector('[name=n]');
         if (!v.name && !nameDef) nm.dataset.auto = 1;
         nm.oninput = () => delete nm.dataset.auto;
         d.querySelector('.mkg').onclick = e => { const b = e.target.closest('.mkb'); if (!b) return; sel = b.dataset.k; qa('.mkb', d).forEach(x => x.classList.toggle('on', x === b)); if (nm.dataset.auto || !nm.value.trim()) { nm.value = MK[sel][2]; nm.dataset.auto = 1; } };
         d.querySelector('[data-x]').onclick = () => done(null);
-        d.querySelector('form').onsubmit = e => { e.preventDefault(); if (!sel) { toast('Escolha o tipo do marcador.'); return; } const f = new FormData(e.target); done({ type: sel, name: (f.get('n') || '').trim() || MK[sel][2], layer: f.get('l'), obs: f.get('o') || '', sObs: !!f.get('so') }); };
+        d.querySelector('form').onsubmit = e => { e.preventDefault(); if (!sel) { toast('Escolha o tipo do marcador.'); return; } const f = new FormData(e.target); const o = { type: sel, name: (f.get('n') || '').trim() || MK[sel][2], layer: f.get('l'), obs: f.get('o') || '', sObs: !!f.get('so'), hName: !!f.get('hn') }; if (f.has('g')) o.gid = f.get('g') === '+' ? '+' + (f.get('gn') || '') : (f.get('g') || undefined); if (f.get('ser')) o.ser = 1; done(o); };
       });
   }
   async function newMarkerAt(g, nameDef) {
     const r = await markerDlg(null, nameDef); if (!r) return;
-    S.points.push(Object.assign({ id: uid(), lng: g[0], lat: g[1] }, r)); save(); render(); draw(); toast('Marcador salvo: ' + mkOf(r.type)[2]);
+    const ser = r.ser; delete r.ser; if (window.G15gid) r.gid = G15gid(r.gid);
+    S.points.push(Object.assign({ id: uid(), lng: g[0], lat: g[1] }, r)); save(); render(); draw();
+    if (ser && window.G15serM) G15serM(r); else toast('Marcador salvo: ' + mkOf(r.type)[2]);
   }
-  ptDlg = async function (p) { const r = await markerDlg(p); if (r) { Object.assign(p, r); save(); render(); } };
+  ptDlg = async function (p) { const r = await markerDlg(p); if (r) { if (window.G15gid) r.gid = G15gid(r.gid); Object.assign(p, r); if (!p.gid) delete p.gid; save(); render(); } };
   const _tap14 = tap;
   tap = async function (x, y) {
     if (mode === 'point') { const g = ll(x, y); mode = null; drawBar(); return newMarkerAt(g); }
@@ -1109,6 +1114,7 @@
     else if (mode === 'shift') t = 'Mover / alinhar';
     else if (mode === 'edit') t = 'Editando forma';
     else if (mode === 'mvpt') t = 'Movendo marcador';
+    if (window.G15chip) { const r = G15chip(t); if (r != null) t = r; }
     const on = !!t && !T;
     $('mchip').classList.toggle('on', on); if (on) $('mcT').textContent = t;
     window.BANY = on ? 54 : 12;
@@ -1265,7 +1271,7 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
     let best = null, bd = 1e9; const t = (k, o, d) => { if (d < bd) { bd = d; best = { k, o }; } };
     if (S.lay.m !== false) S.points.forEach(p => {
       if (p.hide || !lOn(p) || S.fm[p.type] === false) return; const v = ptVis(p); if (!v) return;
-      const s = sp(p.lng, p.lat);
+      const s = window.ptScr ? ptScr(p) : sp(p.lng, p.lat);
       if (v.dot) { const d = Math.hypot(s[0] - x, s[1] - y); if (d < 14) t('m', p, d); }
       else if (x > s[0] - v.w / 2 - 4 && x < s[0] + v.w / 2 + 4 && y > s[1] - v.h - 4 && y < s[1] + (v.label ? 20 : 4)) t('m', p, Math.hypot(s[0] - x, s[1] - v.h / 2 - y) * .5);
     });
@@ -1324,6 +1330,7 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
       row(o.closed ? 'Perímetro' : 'Comprimento', fmtD(o.len)); if (o.area) row('Área', ha(o.area)); row('Data', new Date(o.date).toLocaleDateString('pt-BR')); if (o.obs) row('Observação', esc(o.obs));
       act('📏', 'Abrir na régua', 'data-mer="' + o.id + '"', 'pri'); act('✎', 'Renomear', 'data-men="' + o.id + '"'); act('⤢', 'Ver no mapa', 'data-mev="' + o.id + '"'); act(o.hide ? '👁' : '🙈', o.hide ? 'Mostrar' : 'Ocultar', 'data-meh="' + o.id + '"'); act('🗑', 'Excluir', 'data-mex="' + o.id + '"', 'dn');
     }
+    if (window.G15info) G15info(k, o, row, act);
     act('⧉', 'Copiar coordenada', 'data-ia="copy"'); act('🧭', 'Como chegar', 'data-ia="nav"');
     const d = $('isheet');
     d.innerHTML = '<div class="ih"><span class="ico" style="width:44px;height:44px">' + icon + '</span><div><b>' + esc(o.name || '') + '</b><small>' + sub + '</small></div><button type="button" class="x" data-ia="x">✕</button></div><div class="irows">' + r.join('') + '</div>' + extra + '<div class="iacts">' + A.join('') + '</div>';
@@ -1337,6 +1344,7 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
       if (a === 'dim') { o.sDim = !o.sDim; save(); render(); }
       if (a === 'copy') { LG = g; copyCoord(); }
       if (a === 'nav') window.open(navUrl(g), '_blank');
+      if (a && window.G15act) G15act(a, k, o);
       if (a === 'rule') { measStart(); if (MS) { MS.m.push({ g: g.slice() }); getGps().then(q => { if (q && MS) { MS.m.push({ g: [q[0], q[1]] }); fitPts(MS.m.map(z => z.g)); hudUpd(1); draw(); } }); } }
     };
     d.showModal();
@@ -1437,6 +1445,13 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
 #vov .vbar{height:8px;background:#ffffff26;border-radius:4px;margin:14px 0;overflow:hidden}#vov .vbar i{display:block;height:100%;width:0;background:#4fc08a}#vov button{border:0;background:#ffffff26;color:#fff;border-radius:10px;padding:10px 18px;font-weight:700}
 #lpop .row input{padding:8px}
 `);
+
+  /* ---------- para o módulo v15 ---------- */
+  window.G14 = {
+    ptVis, mkOf, svgImg, icoHtml, tileHtml, areaOf, openInfo, hitAt, vdlg, markerDlg, newMarkerAt, ui, UI, TILES,
+    csBuild: () => { $('csheet').innerHTML = '<div class="ch"><b>Criar</b><button type="button" id="csX">✕</button></div>' + TILES.map((g, gi) => '<h4>' + g[0] + '</h4><div class="ctg">' + g[1].map((t, ti) => '<button type="button" data-ct="' + gi + ':' + ti + '">' + ui(t[0], 26) + '<span>' + t[1] + '</span></button>').join('') + '</div>').join(''); $('csX').onclick = () => $('csheet').close(); },
+    lpop: { get: () => lpopHtml, set: f => { lpopHtml = f; } }, lpopToggle
+  };
 
   /* ---------- liga tudo ---------- */
   const _r14 = render;
