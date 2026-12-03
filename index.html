@@ -51,10 +51,6 @@ dialog::backdrop{background:#0008}dialog h2{margin:0 0 12px;font-size:17px}
 .li{flex-wrap:wrap}.acts{display:flex;gap:6px;flex-wrap:wrap;width:100%}dialog{max-height:92vh;overflow:auto}textarea{width:100%;min-height:110px;padding:10px;border:1px solid var(--ln);border-radius:8px;background:var(--pn);font:inherit;color:var(--ink)}
 #dbar{position:absolute;left:10px;right:64px;bottom:10px;z-index:6;display:none;gap:8px;flex-wrap:wrap}
 #dbar.on{display:flex}#dbar .btn{flex:1;min-width:90px;padding:13px 8px;box-shadow:0 2px 8px #0007}
-#pinfo{display:none}
-@media print{body.printing{background:#fff;color:#000;height:auto}body.printing #side,body.printing .fab,body.printing #bm,body.printing #dbar,body.printing #hud,body.printing #toast{display:none!important}
-body.printing #app{display:block;height:auto}body.printing #pinfo{display:block;font-size:12px;margin-bottom:8px}
-body.printing #mapw{width:100%;height:auto;aspect-ratio:var(--ar);max-height:230mm}body.printing #map{position:static;width:100%!important;height:100%!important}}
 @media(max-width:800px){body.full #app{grid-template-rows:1fr 0}body.full #side{display:none}#app{grid-template-columns:1fr;grid-template-rows:1fr 46%}#side{order:2;border-right:0;border-top:1px solid var(--ln)}header{display:none}#hud .g{grid-template-columns:repeat(2,1fr)}}
 </style></head><body>
 <div id="app">
@@ -96,7 +92,7 @@ body.printing #mapw{width:100%;height:auto;aspect-ratio:var(--ar);max-height:230
 <div class="sec" id="s-dash"><div id="dash"></div></div>
 <div class="sec" id="s-gas"><button class="btn pri big" id="bGas">Lançar gasto</button><h3>Resumo</h3><div id="gSum"></div><h3>Lançamentos</h3><div id="lG"></div><div class="row" style="margin-top:10px"><button class="btn" id="bGcsv">Exportar CSV</button></div></div>
 </div></aside>
-<div id="pinfo"></div><div id="mapw"><canvas id="map"></canvas>
+<div id="mapw"><canvas id="map"></canvas>
 <div id="bm"><button data-b="sat" class="on">Satélite</button><button data-b="hyb">Híbrido</button><button data-b="osm">Mapa</button></div>
 <div class="fab"><button id="bZi">+</button><button id="bZo">−</button><button id="bLoc">◎</button><button id="bFit">⤢</button><button id="bExp" title="Tela cheia">▤</button></div>
 <div id="dbar"><button class="btn pri" id="fClose">✓ Fechar piquete</button><button class="btn" id="fGps">📍 Aqui</button><button class="btn" id="fMove">✥ Mover</button><button class="btn" id="fKey">Livre</button><button class="btn" id="fUndo">Desfazer</button><button class="btn dn" id="fCancel">Cancelar</button></div>
@@ -163,7 +159,7 @@ function paint(){pend=false;IK=Math.max(.4,Math.min(1.2,Math.pow(2,(V.z-17)*.45)
   dr.forEach((q,ix)=>{const s=sp(q[0],q[1]);ctx.beginPath();ctx.arc(s[0],s[1],mode==='edit'?10:5,0,7);ctx.fillStyle=mode==='edit'&&edit.sel===ix?'#ffd400':'#fff';ctx.fill();ctx.strokeStyle='#1f7a52';ctx.lineWidth=3;ctx.stroke()})}
  if(mode==='poly'&&draft.length&&HV){const a=sp(...draft[draft.length-1]),b=sp(HV[0],HV[1]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.strokeStyle='rgba(255,255,255,.6)';ctx.setLineDash([3,5]);ctx.lineWidth=1.5;ctx.stroke();ctx.setLineDash([])}
  if(me&&!window.ME_CUSTOM){const s=sp(me.lng,me.lat);if(me.acc){ctx.beginPath();ctx.arc(s[0],s[1],me.acc/m,0,7);ctx.fillStyle='rgba(47,128,255,.18)';ctx.fill()}ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.fillStyle='#2f80ff';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.stroke()}
- let d=[1,2,5,10,20,50,100,200,500,1000,2000,5000].find(x=>x/m>=70)||5000,px=d/m;ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;ctx.textAlign='left';ctx.fillText(d>=1000?d/1000+' km':d+' m',12,H-(T?96:30));ctx.fillRect(12,H-(T?90:24),px,3);ctx.shadowBlur=0}
+ if(window.PRN)return;let d=[1,2,5,10,20,50,100,200,500,1000,2000,5000].find(x=>x/m>=70)||5000,px=d/m;ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;ctx.textAlign='left';ctx.fillText(d>=1000?d/1000+' km':d+' m',12,H-(T?96:30));ctx.fillRect(12,H-(T?90:24),px,3);ctx.shadowBlur=0}
 function zoomAt(x,y,nz){const g=ll(x,y);V.z=Math.min(maxZ(),Math.max(2,nz));const c=wp(g[0],g[1]),r=unp(c[0]-(x-W/2),c[1]-(y-H/2));V.lng=r[0];V.lat=r[1];draw()}
 const P=new Map();let G=null;
 cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);P.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
@@ -359,10 +355,6 @@ $('bCoordP').onclick=async()=>{const r=await ask('Piquete por coordenadas',[{k:'
 $('bCoordPt').onclick=async()=>{const r=await ask('Marcador por coordenadas',[{k:'n',l:'Nome do ponto'},{k:'c',l:'Latitude, longitude (ex.: -14.8612, -40.8441)'}]);if(!r)return;
  const c=parseCoords(r.c)[0];if(!r.n.trim()||!c||!okLL(c))return toast('Confira o nome e a coordenada.');
  S.points.push({id:uid(),type:$('ptType').value,name:r.n.trim(),lng:c[0],lat:c[1],layer:S.al||'l0'});save();render();V.lng=c[0];V.lat=c[1];V.z=Math.max(V.z,17);draw()};
-$('bPrint').onclick=()=>{const o={};S.ops.forEach(x=>o[x.type]=(o[x.type]||0)+x.area);
- $('pinfo').innerHTML='<h2 style="margin:0">Gleba</h2><div>'+new Date().toLocaleString('pt-BR')+' · a imagem de satélite pode estar desatualizada</div><div style="margin-top:6px">'+S.paddocks.filter(vis).map(p=>esc(p.name)+(p.hArea?'':' ('+ha(pArea(p.c))+')')).join(' · ')+'</div><div>'+Object.keys(o).map(t=>`<span style="color:${COR[t]}">■</span> ${NOME[t]}: ${ha(o[t])}`).join(' &nbsp; ')+'</div>';
- $('mapw').style.setProperty('--ar',W+'/'+H);document.body.classList.add('printing');setTimeout(()=>print(),250)};
-addEventListener('afterprint',()=>{document.body.classList.remove('printing');resize()});
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 
 /* ===== edicao: mover forma, atalhos, cursores ===== */
@@ -620,8 +612,8 @@ function drawRs(){ctx.save();ctx.textAlign='center';ctx.font='600 13px system-ui
  ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;const sd=(c,cl)=>{for(let i=0;i<(cl?c.length:c.length-1);i++){const q=c[i],r=c[(i+1)%c.length],mm=sp((q[0]+r[0])/2,(q[1]+r[1])/2);ctx.fillText(fmtD(dist(q,r)),mm[0],mm[1])}};
  if(S.dimAll){S.paddocks.forEach(p=>{if(vis(p)&&lOn(p))sd(p.c,1)});S.lines.forEach(l=>{if(lOn(l)&&S.lay.l!==false)sd(l.c,0)});S.restr.forEach(r=>{if(rOn(r))sd(r.c,!r.line)});S.terras.forEach(t=>{if(!t.hide&&lOn(t))sd(t.c,1)})}
  
- if(NOD&&V.z>15.5){const t='⚠ Detecção automática indisponível: se vir texto cinza, baixe o Limite de zoom';ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';const by2=(window.BANY||12)+32;ctx.fillRect(W/2-w/2,by2,w,26);ctx.fillStyle='#ff8a80';ctx.fillText(t,W/2,by2+17)}
- if(ZL&&V.z>ZL+.05&&!(S.drones&&S.drones.length)){const t='🔍 Ampliado: a foto real vai até o zoom '+ZL;ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';const by=window.BANY||12;ctx.fillRect(W/2-w/2,by,w,26);ctx.fillStyle='#ffd54f';ctx.fillText(t,W/2,by+17)}
+ if(!window.PRN&&NOD&&V.z>15.5){const t='⚠ Detecção automática indisponível: se vir texto cinza, baixe o Limite de zoom';ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';const by2=(window.BANY||12)+32;ctx.fillRect(W/2-w/2,by2,w,26);ctx.fillStyle='#ff8a80';ctx.fillText(t,W/2,by2+17)}
+ if(!window.PRN&&ZL&&V.z>ZL+.05&&!(S.drones&&S.drones.length)){const t='🔍 Ampliado: a foto real vai até o zoom '+ZL;ctx.shadowBlur=0;ctx.font='600 12px system-ui';const w=ctx.measureText(t).width+20;ctx.fillStyle='rgba(0,0,0,.65)';const by=window.BANY||12;ctx.fillRect(W/2-w/2,by,w,26);ctx.fillStyle='#ffd54f';ctx.fillText(t,W/2,by+17)}
  ctx.restore()}
 
 /* imagem de drone */
@@ -1066,4 +1058,5 @@ document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.cl
 <script src="gleba-icons.js"></script>
 <script src="gleba-v14.js"></script>
 <script src="gleba-v15.js"></script>
+<script src="gleba-print.js"></script>
 </body></html>
