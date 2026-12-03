@@ -1270,7 +1270,7 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
   function hitAt(x, y) {
     let best = null, bd = 1e9; const t = (k, o, d) => { if (d < bd) { bd = d; best = { k, o }; } };
     if (S.lay.m !== false) S.points.forEach(p => {
-      if (p.hide || !lOn(p) || S.fm[p.type] === false) return; const v = ptVis(p); if (!v) return;
+      if (p.hide || !lOn(p) || S.fm[p.type] === false) return; const v = window.ptVis2 ? ptVis2(p) : ptVis(p); if (!v) return;
       const s = window.ptScr ? ptScr(p) : sp(p.lng, p.lat);
       if (v.dot) { const d = Math.hypot(s[0] - x, s[1] - y); if (d < 14) t('m', p, d); }
       else if (x > s[0] - v.w / 2 - 4 && x < s[0] + v.w / 2 + 4 && y > s[1] - v.h - 4 && y < s[1] + (v.label ? 20 : 4)) t('m', p, Math.hypot(s[0] - x, s[1] - v.h / 2 - y) * .5);
