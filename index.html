@@ -161,19 +161,31 @@ function paint(){pend=false;IK=Math.max(.4,Math.min(1.2,Math.pow(2,(V.z-17)*.45)
  if(me&&!window.ME_CUSTOM){const s=sp(me.lng,me.lat);if(me.acc){ctx.beginPath();ctx.arc(s[0],s[1],me.acc/m,0,7);ctx.fillStyle='rgba(47,128,255,.18)';ctx.fill()}ctx.beginPath();ctx.arc(s[0],s[1],8,0,7);ctx.fillStyle='#2f80ff';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.stroke()}
  if(window.PRN)return;let d=[1,2,5,10,20,50,100,200,500,1000,2000,5000].find(x=>x/m>=70)||5000,px=d/m;ctx.fillStyle='#fff';ctx.shadowColor='#000';ctx.shadowBlur=4;ctx.textAlign='left';ctx.fillText(d>=1000?d/1000+' km':d+' m',12,H-(T?96:30));ctx.fillRect(12,H-(T?90:24),px,3);ctx.shadowBlur=0}
 function zoomAt(x,y,nz){const g=ll(x,y);V.z=Math.min(maxZ(),Math.max(2,nz));const c=wp(g[0],g[1]),r=unp(c[0]-(x-W/2),c[1]-(y-H/2));V.lng=r[0];V.lat=r[1];draw()}
-const P=new Map();let G=null;
-cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);P.set(e.pointerId,{x:e.offsetX,y:e.offsetY});
+const P=new Map();let G=null,TCH=0,tchT=0;
+/* gesto de pinça: guarda a distância e o meio dos dois dedos; cada movimento compara com o anterior (nada de ponto de partida que fique velho) */
+function pinchBase(){const[a,b]=[...P.values()];G.pd=Math.max(30,Math.hypot(a.x-b.x,a.y-b.y));G.pm=[(a.x+b.x)/2,(a.y+b.y)/2]}
+function ptrClear(){P.clear();if(G)G.stop=1}
+cv.onpointerdown=e=>{
+ /* primeiro dedo de um toque novo: o que ainda estiver guardado é resto de um gesto que o iPhone não fechou (era isso que travava o zoom num dedo só) */
+ if(e.pointerType==='touch'&&e.isPrimary)P.clear();
+ if(P.size>=2&&!P.has(e.pointerId))return;
+ try{cv.setPointerCapture(e.pointerId)}catch(er){}P.set(e.pointerId,{x:e.offsetX,y:e.offsetY,tp:e.pointerType});
  if(P.size===1){G={t:Date.now(),sx:e.offsetX,sy:e.offsetY,mv:false,h:null,vx:0,vy:0};
   if(mode==='edit'){edit.c.forEach((q,i)=>{const s=sp(q[0],q[1]);if(Math.hypot(s[0]-e.offsetX,s[1]-e.offsetY)<22)G.h=i});
    if(G.h!=null){edit.sel=G.h;const c=edit.c,n=c.length,a=sp(...c[(G.h+n-1)%n]),b=sp(...c[(G.h+1)%n]);G.o=sp(...c[G.h]);G.dir=[b[0]-a[0],b[1]-a[1]];G.pre=c.map(q=>q.slice())}
    else if(edit.mv&&inPoly(e.offsetX,e.offsetY,edit.c)){G.body=1;G.c0=edit.c.map(q=>q.slice());G.pre=G.c0.map(q=>q.slice())}}
   if(mode==='mvpt'){const s=sp(edit.pt.lng,edit.pt.lat);if(Math.hypot(s[0]-e.offsetX,s[1]-e.offsetY)<26){G.hp=edit.pt;G.o=s;G.p0=[edit.pt.lng,edit.pt.lat]}}}
- else{const[a,b]=[...P.values()];G.pd=Math.max(60,Math.hypot(a.x-b.x,a.y-b.y));G.pz=V.z;G.mv=true}};
+ else if(G){pinchBase();G.mv=true}};
 cv.onpointermove=e=>{const p=P.get(e.pointerId);if(!p){hover(e);return}if(G&&G.stop)return;const dx=e.offsetX-p.x,dy=e.offsetY-p.y;p.x=e.offsetX;p.y=e.offsetY;if(G&&(G.h!=null||G.body||G.hp)){const f=(e.ctrlKey||e.metaKey||TM===2)?.1:1;G.vx+=dx*f;G.vy+=dy*f}
- if(P.size===2){const[a,b]=[...P.values()];{const nz=G.pz+Math.log2(Math.max(30,Math.hypot(a.x-b.x,a.y-b.y))/G.pd);if(Math.abs(nz-V.z)<1.5)zoomAt((a.x+b.x)/2,(a.y+b.y)/2,nz)}}
+ if(P.size===2){if(!G||!G.pm)return;const[a,b]=[...P.values()],d=Math.max(30,Math.hypot(a.x-b.x,a.y-b.y)),m=[(a.x+b.x)/2,(a.y+b.y)/2],c=wp(V.lng,V.lat),r=unp(c[0]-(m[0]-G.pm[0]),c[1]-(m[1]-G.pm[1]));V.lng=r[0];V.lat=r[1];zoomAt(m[0],m[1],V.z+Math.log2(d/G.pd));G.pd=d;G.pm=m}
  else{if(Math.hypot(e.offsetX-G.sx,e.offsetY-G.sy)>8)G.mv=true;if(mode==='sel'&&G.mv&&!KS.sp){G.box=[G.sx,G.sy,e.offsetX,e.offsetY];draw();return}
   if(G.mv){if(G.h!=null||G.body||G.hp){dragApply(e)}else{const c=wp(V.lng,V.lat),r=unp(c[0]-dx,c[1]-dy);V.lng=r[0];V.lat=r[1]}draw()}}};
-cv.onpointerup=cv.onpointercancel=e=>{if(mode==='sel'&&G&&G.box){finishSel(G.box);G.box=null}if(G&&P.size===1&&G.mv&&!G.stop){if((G.h!=null||G.body)&&G.pre)edit.u.push(G.pre);if(G.hp)save()}if(P.size===1&&G&&!G.mv&&Date.now()-G.t<600&&e.type==='pointerup')tap(e.offsetX,e.offsetY);P.delete(e.pointerId)};
+cv.onpointerup=cv.onpointercancel=e=>{if(!P.has(e.pointerId))return;if(mode==='sel'&&G&&G.box){finishSel(G.box);G.box=null}if(G&&P.size===1&&G.mv&&!G.stop){if((G.h!=null||G.body)&&G.pre)edit.u.push(G.pre);if(G.hp)save()}if(P.size===1&&G&&!G.mv&&Date.now()-G.t<600&&e.type==='pointerup')tap(e.offsetX,e.offsetY);P.delete(e.pointerId);if(P.size===2&&G)pinchBase()};
+/* redes de segurança: o dedo saiu sem o iPhone avisar (menu abriu por cima, gesto do sistema, app foi para o fundo) */
+cv.addEventListener('lostpointercapture',e=>{if(P.has(e.pointerId))cv.onpointercancel(e)});
+document.addEventListener('touchstart',e=>{TCH=e.touches.length;clearTimeout(tchT)},{capture:true,passive:true});
+['touchend','touchcancel'].forEach(t=>document.addEventListener(t,e=>{TCH=e.touches.length;if(TCH)return;clearTimeout(tchT);tchT=setTimeout(()=>{if(TCH)return;let n=0;P.forEach((q,id)=>{if(q.tp==='touch'){P.delete(id);n++}});if(n&&G)G.stop=1},150)},{capture:true,passive:true}));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)ptrClear()});addEventListener('pagehide',ptrClear);addEventListener('blur',ptrClear);
 cv.addEventListener('wheel',e=>{e.preventDefault();zoomAt(e.offsetX,e.offsetY,V.z-e.deltaY/300)},{passive:false});
 $('bZi').onclick=()=>zoomAt(W/2,H/2,V.z+1);$('bZo').onclick=()=>zoomAt(W/2,H/2,V.z-1);
 $('bm').onclick=e=>{const b=e.target.dataset.b;if(b){bm=b;document.querySelectorAll('#bm button').forEach(x=>x.classList.toggle('on',x.dataset.b===b));draw()}};
