@@ -1,10 +1,13 @@
 /* =====================================================================
-   Gleba v17 · serviços do trator
+   Gleba v17/v18 · serviços do trator
    - editar um serviço gravado: mover e apagar pontos, separar, unir quebras
      ou dois pontos quaisquer, apagar um trecho, trocar largura/implemento
    - retomar a gravação ligando ao ponto da pausa ou começando trecho novo
    - linhas da plantadeira (nº de linhas × espaçamento) desenhadas no trajeto
    - guia da próxima rua: linha paralela, ponto de início e desvio lateral
+   v18: adicionar pontos e trechos na edição, área ao vivo, unir serviços,
+   separar (em um ponto ou por dia), continuar gravando, menu ⋯ na lista e
+   sugestão de união ao finalizar uma gravação na mesma área
    Roda depois do gleba-v14.js e do gleba-v15.js e usa as funções deles.
    ===================================================================== */
 (function () {
@@ -149,10 +152,12 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     });
   }
   function guideCalc() {
-    if (!T || !guideOn() || T.pts.length < 6) return null;
-    const key = T.pts.length + ':' + (T.seg || []).length + ':' + !!T.gFlip + ':' + T.width;
+    if (!T || !guideOn()) return null;
+    const bs = T.base, all = bs ? bs.tr.concat(T.pts) : T.pts, sg = bs ? bs.seg.concat((T.seg || [0]).map(x => x + bs.tr.length)) : T.seg;
+    if (all.length < 6) return null;
+    const key = all.length + ':' + (sg || []).length + ':' + !!T.gFlip + ':' + T.width;
     if (GD && GD.key === key) return GD;
-    const P = proj(T.pts[0]), pl = T.pts.map(P.f), ps = passes(pl, T.seg, pl.length);
+    const P = proj(all[0]), pl = all.map(P.f), ps = passes(pl, sg, pl.length);
     const plen = ([a, b]) => len(sub(pl[b], pl[a]));
     const done = ps.slice(0, -1).filter(r => plen(r) >= 15);
     if (!done.length) return (GD = { key, none: 1 });
@@ -227,6 +232,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     $('rpX') && $('rpl').classList.contains('on') && $('rpX').click();
     EO = { o, tr: o.track.map(q => q.slice()), seg: normSeg(o.seg, o.track.length), meta: { type: o.type, impl: o.impl || '', oper: o.oper || '', width: o.width, rows: o.rows ? { n: o.rows.n, e: o.rows.e } : null, color: o.color || '' }, sel: null, brk: null, act: null, hist: [], dirty: false };
     window.EDO = o;
+    $('v17u').classList.remove('on');
     if (typeof sheet === 'function' && window._sh !== 0) { EO.sh = 1; sheet(0); }
     fitPts(o.track.map(q => [q[0], q[1]]));
     document.body.classList.add('v17ed'); $('edbar').classList.add('on'); edBar(); draw();
@@ -236,8 +242,9 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     if (EO.sh && typeof sheet === 'function') sheet(1);
     EO = null; window.EDO = null; document.body.classList.remove('v17ed'); $('edbar').classList.remove('on'); render(); draw();
   }
-  function snap() { EO.hist.push({ tr: EO.tr.map(q => q.slice()), seg: EO.seg.slice(), meta: JSON.parse(JSON.stringify(EO.meta)) }); if (EO.hist.length > 60) EO.hist.shift(); EO.dirty = true; }
-  function undo() { const h = EO.hist.pop(); if (!h) return; EO.tr = h.tr; EO.seg = h.seg; EO.meta = h.meta; EO.sel = EO.brk = EO.act = null; EO.dirty = EO.hist.length > 0; edBar(); draw(); }
+  function edStats() { const e = EO; if (!e.st || e.st.v !== e.ver) e.st = Object.assign(G.coverSeg(e.tr, e.seg, e.meta.width, 2500), { v: e.ver }); return e.st; }
+  function snap() { EO.ver = (EO.ver || 0) + 1; EO.hist.push({ tr: EO.tr.map(q => q.slice()), seg: EO.seg.slice(), meta: JSON.parse(JSON.stringify(EO.meta)) }); if (EO.hist.length > 60) EO.hist.shift(); EO.dirty = true; }
+  function undo() { const h = EO.hist.pop(); if (!h) return; EO.ver = (EO.ver || 0) + 1; EO.tr = h.tr; EO.seg = h.seg; EO.meta = h.meta; EO.sel = EO.brk = EO.act = null; EO.dirty = EO.hist.length > 0; edBar(); draw(); }
   const segOf = i => { let k = 0; EO.seg.forEach((s, j) => { if (s <= i) k = j; }); return k; };
   const segEnd = k => (k + 1 < EO.seg.length ? EO.seg[k + 1] : EO.tr.length) - 1;
 
@@ -246,32 +253,47 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     const nb = e.seg.length - 1, t = $('edT'), b = $('edBtns');
     $('edU').disabled = !e.hist.length;
     if (e.act) {
-      t.innerHTML = { move: '<b>Mover:</b> toque no novo local do ponto.', join: '<b>Unir:</b> toque no outro ponto. Os dois ficam ligados por uma linha.', cut: '<b>Apagar até:</b> toque no ponto final do trecho a apagar.' }[e.act];
-      b.innerHTML = B('✕', 'Cancelar', 'noact', 'wide');
+      const ad = e.act === 'add' ? (e.addBefore ? 'no começo do trecho' : 'depois do ponto amarelo') : '';
+      t.innerHTML = { move: '<b>Mover:</b> toque no novo local do ponto.', join: '<b>Unir:</b> toque no outro ponto. Os dois ficam ligados por uma linha.', cut: '<b>Apagar até:</b> toque no ponto final do trecho a apagar.', add: '<b>Adicionar pontos:</b> cada toque põe um ponto ' + ad + '.', newseg: '<b>Novo trecho:</b> toque no mapa ao longo do caminho' + (e.nsN ? ' (' + e.nsN + ' ponto' + (e.nsN > 1 ? 's' : '') + ')' : '') + '.' }[e.act];
+      b.innerHTML = e.act === 'add' || e.act === 'newseg' ? '<button type="button" class="btn pri wide" data-ea="noact">✓ Pronto</button>' : B('✕', 'Cancelar', 'noact', 'wide');
     } else if (e.sel != null) {
       const k = segOf(e.sel);
       t.innerHTML = 'Ponto ' + (e.sel + 1) + ' de ' + e.tr.length + ' · trecho ' + (k + 1) + ' de ' + e.seg.length + '. Toque fora para soltar.';
-      b.innerHTML = B('✥', 'Mover', 'move') + B('🔗', 'Unir com…', 'join') + B('✂', 'Separar', 'split') + B('🗑', 'Apagar…', 'erase', 'dn');
+      b.innerHTML = B('✥', 'Mover', 'move') + B('＋', 'Pontos', 'add') + B('🔗', 'Unir com…', 'join') + B('✂', 'Separar…', 'split') + B('🗑', 'Apagar…', 'erase', 'dn');
     } else if (e.brk != null) {
       const a = e.tr[e.brk - 1], c = e.tr[e.brk];
       t.innerHTML = 'Quebra de <b>' + fmtD(dist(a, c)) + '</b> entre os trechos ' + (segOf(e.brk - 1) + 1) + ' e ' + (segOf(e.brk) + 1) + '.';
       b.innerHTML = B('🔗', 'Unir a quebra', 'joinbrk', 'wide') + B('✕', 'Soltar', 'nosel');
     } else {
-      t.innerHTML = '<b>' + e.tr.length + '</b> pontos · <b>' + e.seg.length + '</b> trecho' + (e.seg.length > 1 ? 's' : '') + (nb ? ' · <b>' + nb + '</b> quebra' + (nb > 1 ? 's' : '') + ' (tracejado vermelho)' : '') + '. Toque num ponto ou numa quebra.';
-      b.innerHTML = B('⚙', 'Dados', 'meta') + B('✕', 'Cancelar', 'cancel', 'dn') + '<button type="button" class="btn pri wide" data-ea="save">✓ Salvar</button>';
+      const st = edStats();
+      t.innerHTML = '<b>' + ha(st.areaU) + '</b> efetivos · <b>' + ha(st.areaT) + '</b> total · ' + e.tr.length + ' pontos' + (nb ? ' · <b>' + nb + '</b> quebra' + (nb > 1 ? 's' : '') : '') + '<br><small style="opacity:.75">Toque num ponto ou numa quebra para editar.</small>';
+      b.innerHTML = B('⚙', 'Dados', 'meta') + B('＋', 'Trecho', 'newseg') + B('✕', 'Cancelar', 'cancel', 'dn') + '<button type="button" class="btn pri wide" data-ea="save">✓ Salvar</button>';
     }
   }
   $('edU').onclick = () => EO && undo();
   $('edBtns').onclick = async ev => {
     const btn = ev.target.closest('[data-ea]'); if (!btn || !EO) return;
     const a = btn.dataset.ea, e = EO;
-    if (a === 'noact') e.act = null;
+    if (a === 'noact') { if (e.act === 'newseg' && e.nsN === 1) { e.tr.pop(); e.seg = normSeg(e.seg, e.tr.length); e.hist.pop(); e.ver++; toast('Um trecho precisa de 2 pontos ou mais.'); } e.act = null; }
     if (a === 'nosel') { e.sel = e.brk = null; }
     if (a === 'move' || a === 'join' || a === 'cut') e.act = a;
+    if (a === 'add') { const k = segOf(e.sel); e.addBefore = e.sel === e.seg[k] && segEnd(k) > e.sel; e.act = 'add'; }
+    if (a === 'newseg') { e.act = 'newseg'; e.nsN = 0; e.sel = e.brk = null; }
     if (a === 'split') {
       const i = e.sel;
-      if (i >= e.tr.length - 1 || e.seg.includes(i + 1)) toast('Este ponto já é o fim de um trecho.');
-      else { snap(); e.seg = normSeg(e.seg.concat(i + 1), e.tr.length); e.sel = null; toast('Trajeto separado depois deste ponto.'); }
+      const c = await pickArea('Separar no ponto ' + (i + 1), [['brk', '✂ Só quebrar a linha aqui'], ['op', '⧉ Virar outro serviço daqui em diante']]);
+      if (!c || !EO) return;
+      if (i >= e.tr.length - 1) toast('Este é o último ponto: não há nada depois dele.');
+      else if (c === 'brk') {
+        if (e.seg.includes(i + 1)) toast('Este ponto já é o fim de um trecho.');
+        else { snap(); e.seg = normSeg(e.seg.concat(i + 1), e.tr.length); e.sel = null; toast('Linha quebrada depois deste ponto.'); }
+      } else {
+        if (i < 1) { toast('Escolha um ponto mais adiante: o primeiro serviço ficaria sem trajeto.'); return; }
+        if (e.dirty && !confirm('As outras alterações deste serviço também serão salvas. Continuar?')) return;
+        const o = e.o; if (!edCommit()) return; edClose();
+        undoBar('Serviço separado em dois.', splitOp(o, [i + 1]));
+        return;
+      }
     }
     if (a === 'erase') {
       const k = segOf(e.sel), n = segEnd(k) - e.seg[k] + 1;
@@ -325,16 +347,19 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     snap();
     Object.assign(v, { type: r.type, impl: r.impl.trim(), oper: r.oper.trim(), width: w, rows: rn > 1 && re > 0 ? { n: rn, e: re / 100 } : null, color: r.color });
   }
-  function edSave() {
+  function edSave() { if (!edCommit()) return; const o = EO.o; edClose(); toast('Serviço atualizado: ' + ha(o.area) + ' efetivos · ' + ha(o.areaT) + ' no total'); }
+  function edCommit() {
     const e = EO, o = e.o;
-    if (e.tr.length < 2) return toast('O serviço precisa de pelo menos 2 pontos.');
+    if (e.tr.length < 2) { toast('O serviço precisa de pelo menos 2 pontos.'); return false; }
     o.track = e.tr; const sg = normSeg(e.seg, e.tr.length); if (sg.length > 1) o.seg = sg; else delete o.seg;
     const m = e.meta; o.type = m.type; o.impl = m.impl; o.oper = m.oper; o.width = m.width; o.color = m.color;
     if (m.rows) o.rows = m.rows; else delete o.rows;
     G.opRecalc(o); o.edited = Date.now();
-    save(); edClose();
-    toast('Serviço atualizado: ' + ha(o.area) + ' efetivos · ' + ha(o.areaT) + ' no total');
+    save(); return true;
   }
+  // novo ponto, com hora e velocidade coerentes com o vizinho
+  function mkPt(g, ref, t) { return [+g[0].toFixed(7), +g[1].toFixed(7), Math.round(t), ref && ref[3] != null ? ref[3] : 0]; }
+  const tGo = (a, b) => Math.max(1000, dist(a, b) / 1.5 * 1000);
 
   // toque no mapa durante a edição
   function edHit(x, y) {
@@ -360,6 +385,17 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
       if (e.tr.length - n < 2) return toast('O serviço precisa ficar com pelo menos 2 pontos.');
       if (confirm('Apagar ' + n + ' ponto(s) deste trecho do trajeto?')) { snap(); delRange(a, b, true); }
       e.act = null; e.sel = null;
+    }
+    else if (e.act === 'add') {
+      snap(); const g = ll(x, y), i = e.sel, r = e.tr[i];
+      if (e.addBefore) { e.tr.splice(i, 0, mkPt(g, r, r[2] - tGo(g, r))); e.seg = e.seg.map(s => s > i ? s + 1 : s); }
+      else { const nx = e.tr[i + 1], inSeg = nx && !e.seg.includes(i + 1); e.tr.splice(i + 1, 0, mkPt(g, r, inSeg ? (r[2] + nx[2]) / 2 : r[2] + tGo(r, g))); e.seg = e.seg.map(s => s > i ? s + 1 : s); e.sel = i + 1; }
+    }
+    else if (e.act === 'newseg') {
+      snap(); const g = ll(x, y), L = e.tr[e.tr.length - 1];
+      e.tr.push(mkPt(g, L, L[2] + (e.nsN ? tGo(L, g) : 60000)));
+      if (!e.nsN) e.seg = normSeg(e.seg.concat(e.tr.length - 1), e.tr.length);
+      e.nsN++;
     }
     else if (h && h.pt != null) { e.sel = h.pt; e.brk = null; }
     else if (h && h.brk != null) { e.brk = h.brk; e.sel = null; }
@@ -395,16 +431,169 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     ctx.restore();
   }
 
-  // botão Editar na lista de serviços
+  /* =========================================================
+     5. LISTA DE SERVIÇOS: menu ⋯, unir, separar, continuar
+     ========================================================= */
+  css(`.v17h{display:none!important}
+#v17u{position:absolute;left:10px;right:82px;top:calc(10px + env(safe-area-inset-top,0px));z-index:9;display:none;align-items:center;gap:10px;background:rgba(16,24,19,.95);color:#fff;border-radius:14px;padding:9px 9px 9px 14px;font-size:14px;line-height:1.3;box-shadow:0 4px 14px #0008}
+#v17u.on{display:flex}#v17uT{flex:1}#v17u button{flex:none;border:0;border-radius:10px;padding:9px 13px;font-weight:800;background:#ffe066;color:#14201a}
+#v17u .x{background:transparent;color:#fff;padding:9px 6px;font-weight:400;opacity:.7}
+.mgl{display:grid;gap:6px;max-height:52vh;overflow:auto;margin:8px 0}
+.mgi{display:flex;align-items:center;gap:10px;border:1px solid var(--ln);border-radius:12px;padding:10px;font-size:14px}
+.mgi input{width:22px;height:22px;flex:none;margin:0}.mgi .dot{flex:none}.mgi small{display:block;color:var(--mut,#667);margin-top:2px}
+.mgi i{font-style:normal;color:#1f7a4d;font-weight:700}`);
+  document.getElementById('mapw').insertAdjacentHTML('beforeend', '<div id="v17u"><span id="v17uT"></span><button id="v17uB"></button><button class="x" id="v17uX">✕</button></div>');
+  function undoBar(msg, fn, label) {
+    $('toast').style.display = 'none'; clearTimeout(toast.h);
+    $('v17uT').textContent = msg; $('v17uB').textContent = label || 'Desfazer'; $('v17u').classList.add('on');
+    clearTimeout(undoBar.h); undoBar.h = setTimeout(() => $('v17u').classList.remove('on'), 12000);
+    $('v17uB').onclick = () => { $('v17u').classList.remove('on'); if (fn) fn(); };
+  }
+  $('v17uX').onclick = () => $('v17u').classList.remove('on');
+  const dd = t => new Date(t).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  const durOf = o => o.dur || Math.max(0, (o.fim || o.date) - o.date);
+  const partsOf = o => o.parts && o.parts.length ? o.parts : [{ date: o.date, fim: o.fim || o.date, dur: durOf(o), oper: o.oper || '', impl: o.impl || '' }];
+  const hasTrack = o => o && !o.manual && o.track && o.track.length > 1;
+  function activeDur(tr) { let d = 0; for (let i = 1; i < tr.length; i++) { const dt = tr[i][2] - tr[i - 1][2]; if (dt > 0 && dt < 120000) d += dt; } return d; }
+  function bbOver(a, b, m) { const A = bboxOf(a.track), Bx = bboxOf(b.track), k = m / 111320; return !(A[2] + k < Bx[0] || Bx[2] + k < A[0] || A[3] + k < Bx[1] || Bx[3] + k < A[1]); }
+  function restoreOp(o, snapO) { Object.keys(o).forEach(k => delete o[k]); Object.assign(o, snapO); }
+
+  // une os trajetos em ordem de data; devolve a função que desfaz
+  function mergeOps(tg, others) {
+    const snapT = JSON.parse(JSON.stringify(tg)), pos = others.map(o => [S.ops.indexOf(o), o]).sort((a, b) => a[0] - b[0]);
+    const gs = (S.gastos || []).filter(g => others.some(o => o.id === g.oid)).map(g => [g, g.oid]);
+    const all = [tg].concat(others).sort((a, b) => a.date - b.date), tr = [], seg = [], parts = [];
+    all.forEach(o => { const base = tr.length; normSeg(o.seg, o.track.length).forEach(x => seg.push(base + x)); o.track.forEach(q => tr.push(q.slice())); partsOf(o).forEach(x => parts.push(x)); });
+    parts.sort((a, b) => a.date - b.date);
+    tg.track = tr; const sg = normSeg(seg, tr.length); if (sg.length > 1) tg.seg = sg; else delete tg.seg;
+    tg.date = Math.min(...all.map(o => o.date)); tg.fim = Math.max(...all.map(o => o.fim || o.date));
+    tg.dur = all.reduce((a, o) => a + durOf(o), 0); tg.parts = parts;
+    tg.oper = [...new Set(all.map(o => (o.oper || '').trim()).filter(Boolean))].join(', ');
+    const ids = others.map(o => o.id);
+    S.ops = S.ops.filter(o => !ids.includes(o.id)); gs.forEach(([g]) => { g.oid = tg.id; });
+    G.opRecalc(tg); save(); render(); draw();
+    return () => { restoreOp(tg, snapT); pos.forEach(([i, o]) => S.ops.splice(Math.min(i, S.ops.length), 0, o)); gs.forEach(([g, id]) => { g.oid = id; }); save(); render(); draw(); toast('União desfeita.'); };
+  }
+  // corta o trajeto nos índices dados; cada pedaço depois do primeiro vira outro serviço
+  function splitOp(o, cuts) {
+    const snapO = JSON.parse(JSON.stringify(o)), tr = o.track, sg = normSeg(o.seg, tr.length), ps = partsOf(o);
+    const cs = [...new Set(cuts)].filter(i => i > 0 && i < tr.length).sort((a, b) => a - b), rg = [];
+    let a = 0; cs.concat(tr.length).forEach(b => { if (b - a >= 2) rg.push([a, b]); a = b; });
+    if (rg.length < 2) { toast('Cada parte precisa de pelo menos 2 pontos.'); return null; }
+    const meta = {}; Object.keys(o).forEach(k => { if (!['id', 'track', 'seg', 'parts', 'pq', 'area', 'areaT', 'dist', 'over', 'edited'].includes(k)) meta[k] = JSON.parse(JSON.stringify(o[k])); });
+    const mk = ([a, b], tgt) => {
+      const t = tgt || Object.assign({ id: uid() }, JSON.parse(JSON.stringify(meta)));
+      t.track = tr.slice(a, b).map(q => q.slice());
+      const s2 = normSeg(sg.filter(x => x > a && x < b).map(x => x - a), t.track.length); if (s2.length > 1) t.seg = s2; else delete t.seg;
+      const t0 = t.track[0][2], t1 = t.track[t.track.length - 1][2], mine = ps.filter(p => p.date <= t1 + 6e4 && (p.fim || p.date) >= t0 - 6e4);
+      t.date = t0; t.fim = t1;
+      if (o.parts && mine.length) { t.dur = mine.reduce((x, p) => x + (p.dur || 0), 0); t.oper = [...new Set(mine.map(p => p.oper).filter(Boolean))].join(', ') || t.oper; if (mine.length > 1) t.parts = mine; else delete t.parts; }
+      else { t.dur = activeDur(t.track); delete t.parts; }
+      G.opRecalc(t); return t;
+    };
+    const nws = rg.slice(1).map(r => mk(r)); mk(rg[0], o);
+    S.ops.splice(S.ops.indexOf(o) + 1, 0, ...nws);
+    save(); render(); draw();
+    return () => { restoreOp(o, snapO); S.ops = S.ops.filter(x => !nws.includes(x)); save(); render(); draw(); toast('Separação desfeita.'); };
+  }
+  function splitByDay(o) {
+    const ps = partsOf(o); if (ps.length < 2) return;
+    const pi = t => { let b = 0, bd = Infinity; ps.forEach((p, k) => { const d = t < p.date ? p.date - t : (t > (p.fim || p.date) ? t - (p.fim || p.date) : 0); if (d < bd) { bd = d; b = k; } }); return b; };
+    const cuts = []; let prev = pi(o.track[0][2]);
+    for (let i = 1; i < o.track.length; i++) { const k = pi(o.track[i][2]); if (k !== prev) { cuts.push(i); prev = k; } }
+    const u = splitOp(o, cuts); if (u) undoBar('Separado em ' + (cuts.length + 1) + ' serviços, um por dia.', u);
+  }
+  // escolher os serviços para unir
+  async function mergeDlg(tg) {
+    const near = o => bbOver(tg, o, 40);
+    const c = S.ops.filter(o => o !== tg && hasTrack(o)).map(o => ({ o, ty: o.type === tg.type, nr: near(o), dt: Math.abs(o.date - tg.date) }))
+      .sort((a, b) => (b.ty - a.ty) || (b.nr - a.nr) || (a.dt - b.dt)).slice(0, 40);
+    if (!c.length) return toast('Não há outro serviço gravado para unir.');
+    const li = c.map(({ o, nr }) => '<label class="mgi"><input type="checkbox" value="' + o.id + '"><span class="dot" style="background:' + (o.color || COR[o.type] || '#888') + '"></span><span><b>' + esc(NOME[o.type] || o.type) + '</b> · ' + new Date(o.date).toLocaleDateString('pt-BR') + '<small>' + ha(o.area || 0) + ' · ' + esc(o.impl || 'sem implemento') + ' · ' + fmt(o.width || 0, 1) + ' m' + (nr ? ' · <i>mesma área</i>' : '') + '</small></span></label>').join('');
+    const ids = await G.vdlg('<form onsubmit="return false"><h2>Unir com outro serviço</h2><p style="margin:0;font-size:14px;color:var(--mut,#667)">Os trajetos viram um só serviço de <b>' + esc(NOME[tg.type] || tg.type) + ' (' + new Date(tg.date).toLocaleDateString('pt-BR') + ')</b>. Onde as passadas se repetem, a área efetiva conta uma vez só. Os gastos passam para ele.</p><div class="mgl">' + li + '</div><p id="mgW" style="margin:0 0 8px;font-size:13px;color:var(--dn)"></p><div class="row"><button type="button" class="btn" data-x>Cancelar</button><button type="button" class="btn pri" data-ok disabled>Unir</button></div></form>', (d, done) => {
+      const sel = () => [...d.querySelectorAll('input:checked')].map(x => x.value);
+      d.querySelector('.mgl').onchange = () => {
+        const v = sel(), ok = d.querySelector('[data-ok]'), os = v.map(id => S.ops.find(o => o.id === id));
+        ok.disabled = !v.length; ok.textContent = v.length ? 'Unir ' + (v.length + 1) + ' serviços' : 'Unir';
+        const dw = os.some(o => Math.abs((o.width || 0) - tg.width) > .01), dt = os.some(o => o.type !== tg.type);
+        d.querySelector('#mgW').textContent = (dw ? 'Há larguras diferentes: a área será calculada com ' + fmt(tg.width, 1) + ' m (dá para trocar em Editar › Dados). ' : '') + (dt ? 'Há serviços de outro tipo: tudo vira ' + (NOME[tg.type] || tg.type) + '.' : '');
+      };
+      d.querySelector('[data-x]').onclick = () => done(null);
+      d.querySelector('[data-ok]').onclick = () => done(sel());
+    });
+    if (!ids || !ids.length || !S.ops.includes(tg)) return;
+    const u = mergeOps(tg, ids.map(id => S.ops.find(o => o.id === id)).filter(Boolean));
+    undoBar('Serviços unidos: ' + ha(tg.area) + ' efetivos · ' + ha(tg.areaT) + ' no total.', u);
+  }
+  // continuar gravando no mesmo serviço (ex.: a gradagem que não terminou ontem)
+  function contRec(o) {
+    if (T) return toast('Já existe uma gravação em andamento.');
+    if (EO) edClose();
+    $('opType').value = o.type; $('opType').dispatchEvent(new Event('change'));
+    if ($('implSel')) $('implSel').value = [...$('implSel').options].some(x => x.value === o.implId) ? o.implId : '';
+    $('impl').value = o.impl || ''; $('wid').value = o.width; $('oper').value = (o.oper || '').split(',')[0].trim();
+    if ($('opCol')) $('opCol').value = o.color || COR[o.type] || '#e5c317';
+    startTrack('gps'); if (!T) return;
+    T.rows = o.rows ? { n: o.rows.n, e: o.rows.e } : null; T.cont = o.id; T.base = { tr: o.track, seg: normSeg(o.seg, o.track.length) };
+    $('hTipo').textContent = '● ' + (NOME[o.type] || o.type) + ' · continuação';
+    toast('Continuando ' + (NOME[o.type] || o.type) + ' de ' + dd(o.date) + '. Ao finalizar, entra no mesmo serviço.');
+  }
+  function similar(no) {
+    return S.ops.filter(o => o !== no && hasTrack(o) && o.type === no.type && Math.abs((o.width || 0) - no.width) < .05 && Math.abs(o.date - no.date) < 10 * 864e5 && bbOver(o, no, 40))
+      .sort((a, b) => b.date - a.date)[0] || null;
+  }
+  const _stop = stopTrack;
+  stopTrack = function (cancel) {
+    const t = T, n0 = S.ops.length;
+    _stop(cancel);
+    if (!t || cancel || S.ops.length <= n0) return;
+    const no = S.ops[S.ops.length - 1];
+    try {
+      const tg = t.cont && S.ops.find(x => x.id === t.cont);
+      if (tg) { const u = mergeOps(tg, [no]); undoBar('Adicionado a ' + (NOME[tg.type] || tg.type) + ' de ' + dd(tg.date) + ': ' + ha(tg.area) + ' efetivos no total.', u); return; }
+      const c = similar(no);
+      if (c) undoBar('Parece continuação de ' + (NOME[c.type] || c.type) + ' de ' + dd(c.date) + '. Unir os dois?', () => { const u = mergeOps(c, [no]); undoBar('Serviços unidos: ' + ha(c.area) + ' efetivos.', u); }, 'Unir');
+    } catch (e) { console.error(e); }
+  };
+
+  async function opMenu(o, li) {
+    const h = li.querySelector('[data-h]'), fx = li.querySelector('[data-ofix]'), ps = partsOf(o);
+    const op = [];
+    if (hasTrack(o)) {
+      op.push(['cont', '▶ Continuar gravando neste serviço'], ['merge', '⧉ Unir com outro serviço…']);
+      if (ps.length > 1) op.push(['days', '✂ Separar por dia (' + ps.length + ' dias)']);
+      op.push(['col', '🎨 Cor do trajeto']);
+    }
+    if (fx) op.push(['fix', '⚠ Corrigir saltos de GPS']);
+    if (h) op.push(['h', (o.hide ? '👁 Mostrar' : '🙈 Ocultar') + ' no mapa']);
+    op.push(['del', '🗑 Excluir serviço']);
+    const c = await pickArea((NOME[o.type] || o.type) + ' · ' + new Date(o.date).toLocaleDateString('pt-BR'), op);
+    if (!c) return;
+    if (c === 'cont') contRec(o);
+    if (c === 'merge') mergeDlg(o);
+    if (c === 'days') splitByDay(o);
+    const map = { col: '[data-ocol]', fix: '[data-ofix]', h: '[data-h]', del: '[data-do]' };
+    if (map[c]) { const b = li.querySelector(map[c]); if (b) b.click(); }
+  }
   function opBtns() {
     document.querySelectorAll('#lO .li').forEach(li => {
-      const x = li.querySelector('[data-do]'); if (!x || li.querySelector('[data-oed]')) return;
-      const o = S.ops.find(q => q.id === x.dataset.do); if (!o || o.manual || !o.track || o.track.length < 2) return;
-      x.insertAdjacentHTML('beforebegin', '<button class="btn s" data-oed="' + o.id + '">✎ Editar</button>');
-      if (o.rows) { const sm = li.querySelector('.t small:nth-of-type(2)'); if (sm && !sm.dataset.r) { sm.dataset.r = 1; sm.insertAdjacentHTML('beforeend', ' · ' + o.rows.n + ' linhas × ' + fmt(o.rows.e * 100, 0) + ' cm'); } }
+      const x = li.querySelector('[data-do]'); if (!x || li.dataset.v17) return;
+      const o = S.ops.find(q => q.id === x.dataset.do); if (!o) return;
+      li.dataset.v17 = 1;
+      li.querySelectorAll('[data-ocol],[data-h],[data-ofix],[data-do]').forEach(b => b.classList.add('v17h'));
+      const g = li.querySelector('[data-og]');
+      if (hasTrack(o)) g.insertAdjacentHTML('beforebegin', '<button class="btn s" data-oed="' + o.id + '">✎ Editar</button>');
+      g.insertAdjacentHTML('afterend', '<button class="btn s" data-omore="' + o.id + '" title="Mais opções">⋯ Mais</button>');
+      if (o.rows) { const sm = li.querySelector('.t small:nth-of-type(2)'); if (sm) sm.insertAdjacentHTML('beforeend', ' · ' + o.rows.n + ' linhas × ' + fmt(o.rows.e * 100, 0) + ' cm'); }
+      const ps = partsOf(o);
+      if (ps.length > 1) li.querySelector('.t').insertAdjacentHTML('beforeend', '<small>' + ps.length + ' dias: ' + ps.map(p => dd(p.date) + (p.oper ? ' (' + esc(p.oper) + ')' : '')).join(' · ') + '</small>');
     });
   }
-  document.body.addEventListener('click', e => { const b = e.target.closest('[data-oed]'); if (!b) return; const o = S.ops.find(x => x.id === b.dataset.oed); if (o) edOpen(o); });
+  document.body.addEventListener('click', e => {
+    const b = e.target.closest('[data-oed],[data-omore]'); if (!b) return;
+    const o = S.ops.find(x => x.id === (b.dataset.oed || b.dataset.omore)); if (!o) return;
+    if (b.dataset.oed) edOpen(o); else opMenu(o, b.closest('.li'));
+  });
   // botão Editar também no replay
   $('rpX').insertAdjacentHTML('beforebegin', '<button id="rpEd" title="Editar este serviço">✎</button>');
   let RPO = null;
