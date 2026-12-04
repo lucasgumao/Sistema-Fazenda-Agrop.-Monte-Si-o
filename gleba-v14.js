@@ -758,6 +758,7 @@
   function drawReplay(m) {
     const R = RP, o = R.o, st = R.st; if (!st) return;
     drawTrack(o, m, st.i, st.brk ? null : st.pos, true);
+    if (window.G17rpRows) G17rpRows(o, m, st.i);
     const a = sp(o.track[0][0], o.track[0][1]);
     ctx.beginPath(); ctx.arc(a[0], a[1], 6, 0, 7); ctx.fillStyle = '#2ecc71'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
     drawBadge(sp(st.pos[0], st.pos[1]), rpIcon(), o.color || COR[o.type] || '#2f80ff', R.hdg != null ? R.hdg : null, 17);

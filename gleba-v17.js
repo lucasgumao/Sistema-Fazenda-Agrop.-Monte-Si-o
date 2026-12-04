@@ -8,6 +8,8 @@
    v18: adicionar pontos e trechos na edição, área ao vivo, unir serviços,
    separar (em um ponto ou por dia), continuar gravando, menu ⋯ na lista e
    sugestão de união ao finalizar uma gravação na mesma área
+   v19: guia por linha base (A-B no GPS, lado do piquete, linha do mapa),
+   falhas do serviço dentro do piquete, linhas de plantio no replay
    Roda depois do gleba-v14.js e do gleba-v15.js e usa as funções deles.
    ===================================================================== */
 (function () {
@@ -107,10 +109,14 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
   /* =========================================================
      3. GUIA DA PRÓXIMA RUA
      ========================================================= */
-  $('hWarn').insertAdjacentHTML('afterend', '<div id="hGd"><span id="hGdT"></span><button id="hGdF" title="Trocar o lado da próxima rua">⇄ Lado</button><button id="hGdO">Desligar</button></div>');
+  $('hWarn').insertAdjacentHTML('afterend', '<div id="hGd"><span id="hGdT"></span><button id="hGdF" title="Trocar o lado da próxima rua">⇄ Lado</button><button id="hGdO">Guia ▾</button></div>');
   const guideOn = () => S.guide !== false;
-  $('hGdO').onclick = () => { S.guide = !guideOn(); save(); GD = null; guideHud(); draw(); };
-  $('hGdF').onclick = () => { if (!T) return; T.gFlip = !T.gFlip; GD = null; draw(); };
+  $('hGdO').onclick = guideMenu;
+  $('hGdF').onclick = () => {
+    if (!T) return;
+    if (T.abMark) return abMarkB();
+    T.gFlip = !T.gFlip; GD = null; draw();
+  };
   let GD = null; // cache do cálculo
 
   // divide em passadas nas manobras de cabeceira (mesma ideia do desenho do v14)
@@ -187,8 +193,10 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
   }
   function guideHud() {
     const on = !!T, el = $('hGd'); el.classList.toggle('on', on); if (!on) return;
-    $('hGdO').textContent = guideOn() ? 'Desligar' : 'Ligar guia'; $('hGdF').style.display = guideOn() ? '' : 'none';
+    $('hGdO').textContent = guideOn() ? 'Guia ▾' : 'Ligar guia'; $('hGdF').style.display = guideOn() ? '' : 'none'; $('hGdF').textContent = '⇄ Lado';
     if (!guideOn()) { $('hGdT').textContent = 'Guia da próxima rua desligada'; return; }
+    if (T.abMark) { $('hGdF').textContent = '📍 Marcar B'; $('hGdT').innerHTML = 'A marcado. Ande em linha reta e toque em <b>Marcar B</b>' + (me ? ' · ' + fmtD(dist(T.abMark, [me.lng, me.lat])) : ''); return; }
+    if (T.ab) return abHud();
     const gd = guideCalc();
     if (!gd || gd.none) { $('hGdT').textContent = 'Guia: aparece ao terminar a primeira rua'; $('hGdF').style.display = 'none'; return; }
     const v = T.mode === 'gps' && !T.pause ? guideDev(gd) : null;
@@ -198,10 +206,107 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
       $('hGdT').innerHTML = ok ? '<b class="ok">✓ Na linha</b>' : '<b>' + (v.left ? 'Vire →' : '← Vire') + ' ' + fmt(v.dd, v.dd < 10 ? 1 : 0) + ' m</b>';
     } else $('hGdT').innerHTML = 'Início da próxima rua: <b>' + fmtD(v.toSt) + '</b>';
   }
+  // ===== linha base: as ruas ficam paralelas a ela, a cada largura útil =====
+  function abSet(c, edge, name) { // c = linha em [lng, lat]
+    const P = proj(c[0]); let pl = c.map(P.f);
+    if (pl.length === 2) { const d = unit(sub(pl[1], pl[0])); pl = [sub(pl[0], mul(d, 400)), add(pl[1], mul(d, 400))]; } // reta: prolonga
+    T.ab = { c: c.map(q => [q[0], q[1]]), edge: !!edge, name, P, pl }; T.abMark = null; GD = null;
+    toast('Guia pela linha base: ' + name + '.'); guideHud(); draw();
+  }
+  function abRestore(d) { if (d && d.c && d.c.length > 1 && T) { abSet(d.c, d.edge, d.name); } }
+  function abNear(p) { // ponto mais perto na linha base, lado e direção
+    const pl = T.ab.pl; let b = null;
+    for (let k = 1; k < pl.length; k++) {
+      const a = pl[k - 1], ab = sub(pl[k], a), L2 = dot(ab, ab) || 1e-9, t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / L2)), c = add(a, mul(ab, t)), dd = len(sub(p, c));
+      if (!b || dd < b.dd) b = { dd, sd: Math.sign(ab[0] * (p[1] - a[1]) - ab[1] * (p[0] - a[0])) || 1, dir: unit(ab) };
+    }
+    return b;
+  }
+  function abTarget() { // rua mais perto do trator (ou da última posição gravada)
+    const W = T.width, g = me ? [me.lng, me.lat] : T.pts[T.pts.length - 1]; if (!g) return null;
+    const p = T.ab.P.f(g), b = abNear(p), d = b.dd * b.sd, o0 = T.ab.edge ? W / 2 : 0;
+    let k, off;
+    if (T.ab.edge) { k = Math.max(0, Math.round((Math.abs(d) - o0) / W)); off = (d < 0 ? -1 : 1) * (o0 + k * W); }
+    else { k = Math.round(d / W); off = k * W; }
+    return { p, b, d, off, k, n: T.ab.edge ? k + 1 : Math.abs(k) + 1, e: d - off };
+  }
+  function abHud() {
+    const t = abTarget(); $('hGdF').style.display = 'none';
+    if (!t) { $('hGdT').textContent = 'Guia pela linha base: ' + T.ab.name; return; }
+    const tr = T.pts, n = tr.length; let h = null;
+    for (let k = n - 2; k >= Math.max(0, n - 12); k--) { const v = sub(T.ab.P.f(tr[n - 1]), T.ab.P.f(tr[k])); if (len(v) > 3) { h = unit(v); break; } }
+    const al = h ? dot(h, t.b.dir) : 0, ae = Math.abs(t.e);
+    if (T.mode !== 'gps' || T.pause || Math.abs(al) < .75) { $('hGdT').innerHTML = 'Linha base · rua mais perto: <b>' + t.n + 'ª</b> (' + fmt(ae, 1) + ' m dela)'; return; }
+    const left = Math.sign(t.e || 1) * Math.sign(al) > 0;
+    $('hGdT').innerHTML = (t.n + 'ª rua · ') + (ae < .3 ? '<b class="ok">✓ Na linha</b>' : '<b>' + (left ? 'Vire →' : '← Vire') + ' ' + fmt(ae, 1) + ' m</b>');
+  }
+  function abDraw(m) {
+    const t = abTarget(); if (!t) return;
+    const path = o => offsetLine(T.ab.pl, o).map(T.ab.P.i).map(g => sp(g[0], g[1]));
+    const line = (s) => { ctx.beginPath(); s.forEach((q, k) => k ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); };
+    ctx.save(); ctx.lineJoin = 'round';
+    line(path(0)); ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]); ctx.stroke(); ctx.setLineDash([]);
+    [-1, 1].forEach(j => { const o = t.off + j * T.width; if (T.ab.edge && Math.sign(o || 1) !== Math.sign(t.off || 1)) return; line(path(o)); ctx.strokeStyle = 'rgba(255,224,102,.45)'; ctx.lineWidth = 1.5; ctx.setLineDash([8, 8]); ctx.stroke(); });
+    const cur = path(t.off);
+    line(cur); ctx.setLineDash([]); ctx.globalAlpha = .18; ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(4, T.width / m); ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.setLineDash([12, 9]); ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 5; ctx.stroke(); ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.restore();
+  }
+  function abMarkB() {
+    if (!me) return toast('Sem posição do GPS.');
+    const B = [me.lng, me.lat];
+    if (dist(T.abMark, B) < 10) return toast('Ande pelo menos 10 m em linha reta antes de marcar B.');
+    const A = T.abMark; T.abMark = null; abSet([A, B], T.abEdge, 'A-B marcada');
+  }
+  function lineDist(c, g) { const P = proj(g); let m = Infinity; for (let i = 1; i < c.length; i++) { const a = P.f(c[i - 1]), ab = sub(P.f(c[i]), a), L2 = dot(ab, ab) || 1e-9, t = Math.max(0, Math.min(1, dot(mul(a, -1), ab) / L2)); m = Math.min(m, len(add(a, mul(ab, t)))); } return m; }
+  async function guideMenu() {
+    if (!T) return;
+    if (!guideOn()) { S.guide = true; save(); GD = null; guideHud(); draw(); return; }
+    const op = [['auto', '↻ Pela última rua gravada' + (!T.ab ? ' ✓' : '')], ['ab', '📍 Marcar A e B andando (GPS)'], ['pq', '▱ Lado do piquete mais perto'], ['ln', '〰 Uma linha do mapa (tubulação, terraço…)']];
+    if (!T.ab) op.push(['flip', '⇄ Trocar o lado da próxima rua']);
+    op.push(['off', '✕ Desligar a guia']);
+    const c = await pickArea('Guia das ruas', op);
+    if (!c || !T) return;
+    if (c === 'off') { S.guide = false; save(); }
+    if (c === 'flip') { T.gFlip = !T.gFlip; }
+    if (c === 'auto') { T.ab = null; T.abMark = null; }
+    GD = null;
+    if (c === 'ab' || c === 'pq' || c === 'ln') {
+      let base = null, name = '';
+      const here = me ? [me.lng, me.lat] : T.pts[T.pts.length - 1];
+      if (c === 'pq') {
+        if (!here) return toast('Sem posição do GPS.');
+        let b = null;
+        S.paddocks.filter(q => q.kind !== 'e' && q.c && q.c.length > 2).forEach(q => {
+          const P = proj(here), h = [0, 0];
+          q.c.forEach((v, i) => { const a = P.f(v), z = P.f(q.c[(i + 1) % q.c.length]), ab = sub(z, a), L2 = dot(ab, ab) || 1e-9, t = Math.max(0, Math.min(1, dot(sub(h, a), ab) / L2)), dd = len(sub(h, add(a, mul(ab, t)))); if (!b || dd < b.dd) b = { dd, c: [v, q.c[(i + 1) % q.c.length]], name: 'lado do ' + (q.name || 'piquete') }; });
+        });
+        if (!b) return toast('Não há piquete desenhado.');
+        base = b.c; name = b.name;
+      }
+      if (c === 'ln') {
+        const ls = (S.lines || []).map(l => [l, l.name || 'Linha']).concat((S.restr || []).filter(r => r.line && r.c && r.c.length > 1).map(r => [r, r.name || 'Linha restrita']))
+          .filter(([l]) => l.c && l.c.length > 1).map(([l, n]) => ({ l, n, d: here ? lineDist(l.c, here) : 0 })).sort((a, b) => a.d - b.d).slice(0, 15);
+        if (!ls.length) return toast('Não há linhas desenhadas no mapa.');
+        const id = await pickArea('Escolha a linha base', ls.map(x => [x.l.id, x.n + (here ? ' · ' + fmtD(x.d) : '')]));
+        const x = ls.find(q => q.l.id === id); if (!x || !T) return;
+        base = x.l.c; name = x.n;
+      }
+      const e = await pickArea('Essa linha é…', [['edge', 'A borda (cerca, terraço): a 1ª rua passa a meia largura dela'], ['center', 'O centro da 1ª rua']]);
+      if (!e || !T) return;
+      if (c === 'ab') {
+        if (!here) return toast('Sem posição do GPS.');
+        T.abMark = here; T.abEdge = e === 'edge'; T.ab = null; toast('Ponto A marcado. Ande em linha reta e toque em Marcar B.');
+      } else abSet(base, e === 'edge', name);
+    }
+    guideHud(); draw();
+  }
+
   const _tk = tick; tick = function () { _tk(); try { guideHud(); } catch (e) { console.error(e); } };
 
   function drawGuide(m) {
     if (!T || window.PRN || !guideOn()) return;
+    if (T.ab) return abDraw(m);
     const gd = guideCalc(); if (!gd || gd.none) return;
     const s = gd.geo.map(g => sp(g[0], g[1]));
     ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
@@ -228,6 +333,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
   function edOpen(o) {
     if (T) return toast('Finalize a gravação antes.');
     if (!o || !o.track || o.track.length < 2) return toast('Este serviço não tem trajeto para editar.');
+    if (typeof FL !== 'undefined' && FL) flClose();
     if (typeof cancelDraw === 'function') cancelDraw();
     $('rpX') && $('rpl').classList.contains('on') && $('rpX').click();
     EO = { o, tr: o.track.map(q => q.slice()), seg: normSeg(o.seg, o.track.length), meta: { type: o.type, impl: o.impl || '', oper: o.oper || '', width: o.width, rows: o.rows ? { n: o.rows.n, e: o.rows.e } : null, color: o.color || '' }, sel: null, brk: null, act: null, hist: [], dirty: false };
@@ -469,6 +575,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     tg.date = Math.min(...all.map(o => o.date)); tg.fim = Math.max(...all.map(o => o.fim || o.date));
     tg.dur = all.reduce((a, o) => a + durOf(o), 0); tg.parts = parts;
     tg.oper = [...new Set(all.map(o => (o.oper || '').trim()).filter(Boolean))].join(', ');
+    if (!tg.ab) { const w = all.find(o => o.ab); if (w) tg.ab = w.ab; }
     const ids = others.map(o => o.id);
     S.ops = S.ops.filter(o => !ids.includes(o.id)); gs.forEach(([g]) => { g.oid = tg.id; });
     G.opRecalc(tg); save(); render(); draw();
@@ -535,6 +642,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     if ($('opCol')) $('opCol').value = o.color || COR[o.type] || '#e5c317';
     startTrack('gps'); if (!T) return;
     T.rows = o.rows ? { n: o.rows.n, e: o.rows.e } : null; T.cont = o.id; T.base = { tr: o.track, seg: normSeg(o.seg, o.track.length) };
+    if (o.ab) abRestore(o.ab);
     $('hTipo').textContent = '● ' + (NOME[o.type] || o.type) + ' · continuação';
     toast('Continuando ' + (NOME[o.type] || o.type) + ' de ' + dd(o.date) + '. Ao finalizar, entra no mesmo serviço.');
   }
@@ -548,6 +656,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     _stop(cancel);
     if (!t || cancel || S.ops.length <= n0) return;
     const no = S.ops[S.ops.length - 1];
+    if (t.ab) { no.ab = { c: t.ab.c, edge: t.ab.edge, name: t.ab.name }; save(); }
     try {
       const tg = t.cont && S.ops.find(x => x.id === t.cont);
       if (tg) { const u = mergeOps(tg, [no]); undoBar('Adicionado a ' + (NOME[tg.type] || tg.type) + ' de ' + dd(tg.date) + ': ' + ha(tg.area) + ' efetivos no total.', u); return; }
@@ -562,6 +671,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     if (hasTrack(o)) {
       op.push(['cont', '▶ Continuar gravando neste serviço'], ['merge', '⧉ Unir com outro serviço…']);
       if (ps.length > 1) op.push(['days', '✂ Separar por dia (' + ps.length + ' dias)']);
+      op.push(['fl', '⬚ Ver falhas no piquete']);
       op.push(['col', '🎨 Cor do trajeto']);
     }
     if (fx) op.push(['fix', '⚠ Corrigir saltos de GPS']);
@@ -572,6 +682,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     if (c === 'cont') contRec(o);
     if (c === 'merge') mergeDlg(o);
     if (c === 'days') splitByDay(o);
+    if (c === 'fl') flOpen(o);
     const map = { col: '[data-ocol]', fix: '[data-ofix]', h: '[data-h]', del: '[data-do]' };
     if (map[c]) { const b = li.querySelector(map[c]); if (b) b.click(); }
   }
@@ -606,6 +717,72 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
   const _mcx = $('mcX').onclick;
   $('mcX').onclick = ev => { if (EO) { if (!EO.dirty || confirm('Descartar as alterações deste serviço?')) edClose(); return; } if (_mcx) _mcx(ev); };
 
+  window.G17rpRows = (o, m, i) => {
+    if (!o.rows || i < 1) return;
+    try { drawRowsOf(o.track.slice(0, i + 1), (o.seg || [0]).filter(x => x <= i), o.rows, m); } catch (e) { console.error(e); }
+  };
+
+  /* =========================================================
+     6. FALHAS: o que ficou sem passar dentro do piquete
+     ========================================================= */
+  css(`#flbar{position:absolute;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:7;display:none;background:rgba(16,24,19,.94);color:#fff;border-radius:14px;padding:10px 12px;box-shadow:0 2px 10px #0008;font-size:13px;line-height:1.35}
+#flbar.on{display:block}#flbar b{font-weight:800}#flbar .fr{display:flex;gap:8px;margin-top:8px}
+#flbar button{border:0;border-radius:10px;padding:9px 12px;font-weight:700;background:#ffffff26;color:#fff;font-size:13px}#flbar button.pri{background:#ffe066;color:#14201a;margin-left:auto}
+body.v19fl #coord,body.v19fl #live{visibility:hidden!important}`);
+  document.getElementById('mapw').insertAdjacentHTML('beforeend', '<div id="flbar"><div id="flT"></div><div class="fr"><button id="flM"></button><button id="flE">✎ Corrigir no trajeto</button><button class="pri" id="flX">Fechar</button></div></div>');
+  let FL = null;
+  // desenha o piquete, apaga o que o trator cobriu e a faixa da borda; o que sobra é falha
+  function falhas(o, pq, margin) {
+    const P = proj(pq.c[0]), poly = pq.c.map(P.f);
+    let b = [1e9, 1e9, -1e9, -1e9]; poly.forEach(q => { b = [Math.min(b[0], q[0]), Math.min(b[1], q[1]), Math.max(b[2], q[0]), Math.max(b[3], q[1])]; });
+    const sc = Math.min(2, 1600 / Math.max(b[2] - b[0], b[3] - b[1], 1)), cv = document.createElement('canvas');
+    cv.width = Math.ceil((b[2] - b[0]) * sc) + 2; cv.height = Math.ceil((b[3] - b[1]) * sc) + 2;
+    const x = cv.getContext('2d', { willReadFrequently: true }), X = q => (q[0] - b[0]) * sc + 1, Y = q => (b[3] - q[1]) * sc + 1;
+    x.fillStyle = '#ff3b30'; x.beginPath(); poly.forEach((q, i) => i ? x.lineTo(X(q), Y(q)) : x.moveTo(X(q), Y(q))); x.closePath(); x.fill();
+    x.globalCompositeOperation = 'destination-out'; x.lineCap = 'round'; x.lineJoin = 'round'; x.lineWidth = Math.max(1, o.width * sc);
+    G.segRanges(o.track.length, o.seg).forEach(([a, z]) => { x.beginPath(); for (let i = a; i <= z; i++) { const q = P.f(o.track[i]); i === a ? x.moveTo(X(q), Y(q)) : x.lineTo(X(q), Y(q)); } if (a === z) { const q = P.f(o.track[a]); x.lineTo(X(q) + .01, Y(q)); } x.stroke(); });
+    if (margin > 0) { x.lineWidth = margin * 2 * sc; x.beginPath(); poly.forEach((q, i) => i ? x.lineTo(X(q), Y(q)) : x.moveTo(X(q), Y(q))); x.closePath(); x.stroke(); }
+    const d = x.getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 127) n++;
+    // listras vermelhas e brancas: aparecem sobre qualquer cor de trajeto
+    const pc = document.createElement('canvas'); pc.width = pc.height = 12; const px = pc.getContext('2d');
+    px.fillStyle = '#ff2d20'; px.fillRect(0, 0, 12, 12); px.strokeStyle = '#fff'; px.lineWidth = 3.5; px.beginPath(); px.moveTo(-3, 15); px.lineTo(15, -3); px.moveTo(-3, 3); px.lineTo(3, -3); px.moveTo(9, 15); px.lineTo(15, 9); px.stroke();
+    x.globalCompositeOperation = 'source-in'; x.fillStyle = x.createPattern(pc, 'repeat'); x.fillRect(0, 0, cv.width, cv.height);
+    const area = n / sc / sc, tot = pArea(pq.c);
+    return { pq, cv, area, pct: tot > 0 ? area / tot * 100 : 0, tl: P.i([b[0] - 1 / sc, b[3] + 1 / sc]), br: P.i([b[2] + 1 / sc, b[1] - 1 / sc]) };
+  }
+  const MARG = [0, 1, 1.5, 3, 5];
+  function flCalc() {
+    const o = FL.o, mg = S.flMargin != null ? S.flMargin : 1.5;
+    FL.r = (o.pq || []).map(x => S.paddocks.find(q => q.id === x.id)).filter(Boolean).map(q => falhas(o, q, mg));
+    const tot = FL.r.reduce((a, r) => a + r.area, 0);
+    $('flT').innerHTML = '<b>Falhas de ' + esc(NOME[o.type] || o.type) + ' (' + new Date(o.date).toLocaleDateString('pt-BR') + '): ' + ha(tot) + '</b><br>' +
+      FL.r.map(r => esc(r.pq.name || 'Piquete') + ': ' + ha(r.area) + ' (' + fmt(r.pct, 1) + '% do piquete)').join(' · ') +
+      '<br><small style="opacity:.75">Listrado em vermelho no mapa. A faixa junto da cerca (Borda) não conta como falha.</small>';
+    $('flM').textContent = 'Borda: ' + fmt(mg, mg % 1 ? 1 : 0) + ' m';
+    draw();
+  }
+  function flOpen(o) {
+    if (T) return toast('Finalize a gravação antes.');
+    if (EO) edClose();
+    if (!o.pq || !o.pq.length) { o.pq = paddocksOf(o); }
+    if (!o.pq.length) return toast('Este serviço não passou dentro de nenhum piquete.');
+    FL = { o }; sheet && window._sh !== 0 && (FL.sh = 1, sheet(0));
+    document.body.classList.add('v19fl'); $('flbar').classList.add('on');
+    fitPts([].concat(...o.pq.map(x => (S.paddocks.find(q => q.id === x.id) || { c: [] }).c)));
+    flCalc();
+  }
+  function flClose() { if (!FL) return; if (FL.sh) sheet(1); FL = null; document.body.classList.remove('v19fl'); $('flbar').classList.remove('on'); draw(); }
+  $('flX').onclick = flClose;
+  $('flE').onclick = () => { const o = FL && FL.o; flClose(); if (o) { edOpen(o); toast('Use ＋ Trecho para desenhar a passada que faltou.'); } };
+  $('flM').onclick = () => { const mg = S.flMargin != null ? S.flMargin : 1.5; S.flMargin = MARG[(MARG.indexOf(mg) + 1) % MARG.length]; save(); flCalc(); };
+  function drawFalhas() {
+    if (!FL || !FL.r || window.PRN) return;
+    ctx.save(); ctx.globalAlpha = .85;
+    FL.r.forEach(r => { const a = sp(r.tl[0], r.tl[1]), z = sp(r.br[0], r.br[1]); ctx.drawImage(r.cv, a[0], a[1], z[0] - a[0], z[1] - a[1]); });
+    ctx.restore();
+  }
+  window.G19 = { flOpen };
+
   /* ---------- liga tudo ---------- */
   const _d14 = window.drawOpsV14;
   window.drawOpsV14 = function (m) {
@@ -613,7 +790,7 @@ body.v17ed #coord,body.v17ed #live{visibility:hidden!important}
     try {
       if (S.lay.o !== false) S.ops.forEach(o => { if (o.rows && !o.hide && S.filt[o.type] !== false && o.track && o.track.length > 1 && o !== window.EDO && !(document.getElementById('rpl').classList.contains('on') && o === RPO)) drawRowsOf(o.track, o.seg, o.rows, m); });
       if (T && T.rows && T.pts.length > 1) drawRowsOf(T.pts, T.seg, T.rows, m);
-      drawGuide(m); drawEdit(m);
+      drawFalhas(); drawGuide(m); drawEdit(m);
       if (T) guideHud();
     } catch (e) { console.error(e); }
   };
