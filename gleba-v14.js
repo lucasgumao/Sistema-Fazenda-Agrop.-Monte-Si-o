@@ -200,7 +200,7 @@
   const REC_KEY = 'gleba_rec14';
   function recSave() {
     if (!T || T.pts.length < 2) return;
-    try { localStorage.setItem(REC_KEY, JSON.stringify({ type: T.type, impl: T.impl, implId: T.implId, width: T.width, oper: T.oper, color: T.color, pts: T.pts, seg: T.seg, t0: T.t0, dist: T.dist, pausedMs: T.pausedMs, mode: T.mode, last: Date.now() })); } catch (e) { }
+    try { localStorage.setItem(REC_KEY, JSON.stringify({ type: T.type, impl: T.impl, implId: T.implId, width: T.width, oper: T.oper, color: T.color, rows: T.rows, pts: T.pts, seg: T.seg, t0: T.t0, dist: T.dist, pausedMs: T.pausedMs, mode: T.mode, last: Date.now() })); } catch (e) { }
   }
   async function recRecover() {
     let r = null; try { r = JSON.parse(localStorage.getItem(REC_KEY) || 'null'); } catch (e) { }
@@ -240,7 +240,7 @@
     if (RT) return toast('Finalize o percurso antes.');
     cancelDraw();
     const ty = $('opType').value;
-    T = { type: ty, impl: $('impl').value, implId: $('implSel') ? $('implSel').value : '', width: w, oper: $('oper').value, color: $('opCol') ? $('opCol').value : COR[ty], pts: [], seg: [0], t0: Date.now(), area: 0, areaT: 0, dist: 0, mode: m, gap: false, cand: null, pause: false, pausedMs: 0, maxAcc: +(S.trkAcc || 15) };
+    T = { rows: window.G17rows ? G17rows() : null, type: ty, impl: $('impl').value, implId: $('implSel') ? $('implSel').value : '', width: w, oper: $('oper').value, color: $('opCol') ? $('opCol').value : COR[ty], pts: [], seg: [0], t0: Date.now(), area: 0, areaT: 0, dist: 0, mode: m, gap: false, cand: null, pause: false, pausedMs: 0, maxAcc: +(S.trkAcc || 15) };
     T.ow = { track: T.pts, seg: T.seg, width: T.width, color: T.color, type: T.type };
     beginRec(m);
   };
@@ -268,14 +268,15 @@
   }
   function accept(q) {
     const L = T.pts[T.pts.length - 1];
-    let ns_ = !L || T.gap;
-    if (L && !ns_) {
+    const jn = !!(T.join && L);
+    let ns_ = !L || (T.gap && !jn);
+    if (L && !ns_ && !jn) {
       const d = dist(L, q.g), dt = Math.max(.5, (q.t - (L[2] || q.t)) / 1000);
       if (d > 15 * dt + 2 * q.acc + 10 || (dt > 60 && d > 30)) ns_ = true;
       else if (d < 2) return;
     }
     if (ns_ && L) T.seg.push(T.pts.length);
-    T.gap = false;
+    T.gap = false; T.join = false;
     if (!ns_ && L) { T.dist += dist(L, q.g); T.areaT = T.dist * T.width; }
     T.pts.push([+q.g[0].toFixed(7), +q.g[1].toFixed(7), q.t, q.spd != null && !isNaN(q.spd) ? +(+q.spd).toFixed(2) : null]);
     checkR(q.g);
@@ -331,6 +332,7 @@
     const st = coverSeg(t.pts, t.seg, t.width, 2500), fim = t.fim || Date.now();
     const o = { id: uid(), type: t.type, impl: t.impl, implId: t.implId || '', width: t.width, oper: t.oper, color: t.color || '', date: t.t0, fim, track: t.pts, area: st.areaU, areaT: st.areaT, dist: st.len, dur: Math.max(0, fim - t.t0 - (t.pausedMs || 0)), over: st.areaT > 0 ? Math.max(0, (1 - st.areaU / st.areaT) * 100) : 0, v: 14 };
     if (t.seg && t.seg.length > 1) o.seg = t.seg.slice();
+    if (t.rows && t.rows.n > 1 && t.rows.e > 0) o.rows = { n: t.rows.n, e: t.rows.e };
     o.pq = paddocksOf(o); S.ops.push(o); save(); return o;
   }
   saveOp = function (t, extra) { const o = saveOp14(Object.assign({ seg: [0] }, t)); if (extra) Object.assign(o, extra); return { area: o.area, sum: o.areaT }; };
@@ -439,7 +441,7 @@
   }
   window.drawOpsV14 = function (m) {
     ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-    if (S.lay.o !== false) S.ops.forEach(o => { if (S.filt[o.type] === false || o.hide || !o.track || o.track.length < 2 || (RP && RP.o === o)) return; drawTrack(o, m, o.track.length - 1, null, false); });
+    if (S.lay.o !== false) S.ops.forEach(o => { if (S.filt[o.type] === false || o.hide || !o.track || o.track.length < 2 || (RP && RP.o === o) || o === window.EDO) return; drawTrack(o, m, o.track.length - 1, null, false); });
     if (T && T.ow && T.pts.length > 1) { T.ow.color = T.color; drawTrack(T.ow, m, T.pts.length - 1, null, true); }
     if (RP) drawReplay(m);
     ctx.restore();
@@ -598,6 +600,7 @@
     const i = S.impls.find(x => x.id === $('implSel').value); S.lastImpl = $('implSel').value;
     if (i) { $('impl').value = i.name; $('wid').value = i.larg; if (i.serv && NOME[i.serv]) { $('opType').value = i.serv; updWarn(); } if (i.cor) { $('opCol').value = i.cor; $('opCol').dataset.t = 1; } }
     if (!$('opCol').dataset.t) $('opCol').value = COR[$('opType').value] || '#e5c317';
+    if (window.G17impl) G17impl(i);
   }
   $('implSel').onchange = () => { implApply(); save(); };
   $('opType').addEventListener('change', () => { if (!$('opCol').dataset.t) $('opCol').value = COR[$('opType').value] || '#e5c317'; });
@@ -609,17 +612,21 @@
       { k: 'name', l: 'Nome (ex.: Grade aradora 14 discos)', v: v.name },
       { k: 'tipo', l: 'Tipo', s: Object.keys(IMPL_T).map(k => [k, IMPL_T[k]]), v: v.tipo || 'grade' },
       { k: 'larg', l: 'Largura útil de trabalho (m)', v: v.larg != null ? String(v.larg).replace('.', ',') : '' },
+      { k: 'lin', l: 'Nº de linhas (plantadeira, opcional)', v: v.lin || '' },
+      { k: 'esp', l: 'Espaçamento entre linhas (cm, opcional)', v: v.esp ? String(v.esp).replace('.', ',') : '' },
       { k: 'lt', l: 'Largura total / de transporte (m, opcional)', v: v.lt != null ? String(v.lt).replace('.', ',') : '' },
       { k: 'serv', l: 'Serviço padrão', s: [['', '—']].concat(Object.keys(NOME).map(k => [k, NOME[k]])), v: v.serv || '' },
       { k: 'cor', l: 'Cor do trajeto', c: 1, v: v.cor || '#e5c317' },
       { k: 'obs', l: 'Observações (ex.: nº de discos, bicos, regulagem)', t: 1, v: v.obs }]);
     if (!r) return null;
-    const larg = n2(r.larg);
+    const lin = Math.round(n2(r.lin)), esp = n2(r.esp);
+    let larg = n2(r.larg);
+    if (!(larg > 0) && lin > 1 && esp > 0) larg = +(lin * esp / 100).toFixed(2);
     if (!r.name.trim() || !(larg > 0)) { toast('Informe o nome e a largura útil.'); return null; }
-    return { name: r.name.trim(), tipo: r.tipo, larg, lt: n2(r.lt) > 0 ? n2(r.lt) : null, serv: r.serv || IMPL_S[r.tipo] || '', cor: r.cor, obs: r.obs };
+    return { lin: lin > 1 && esp > 0 ? lin : null, esp: lin > 1 && esp > 0 ? esp : null, name: r.name.trim(), tipo: r.tipo, larg, lt: n2(r.lt) > 0 ? n2(r.lt) : null, serv: r.serv || IMPL_S[r.tipo] || '', cor: r.cor, obs: r.obs };
   }
   function implList() {
-    return '<h2>Implementos</h2>' + (S.impls.map(i => '<div class="li"><div class="t"><b>' + esc(i.name) + '</b><small>' + esc(IMPL_T[i.tipo] || '') + ' · ' + fmt(i.larg, 1) + ' m útil' + (i.lt ? ' · ' + fmt(i.lt, 1) + ' m total' : '') + (i.serv ? ' · ' + esc(NOME[i.serv] || '') : '') + '</small></div><div class="acts"><button type="button" class="btn s" data-ie="' + i.id + '">Editar</button><button type="button" class="btn s dn" data-ix="' + i.id + '">Excluir</button></div></div>').join('') || '<div class="empty">Nenhum implemento salvo.</div>') +
+    return '<h2>Implementos</h2>' + (S.impls.map(i => '<div class="li"><div class="t"><b>' + esc(i.name) + '</b><small>' + esc(IMPL_T[i.tipo] || '') + ' · ' + fmt(i.larg, 1) + ' m útil' + (i.lin ? ' · ' + i.lin + ' linhas × ' + fmt(i.esp, 0) + ' cm' : '') + (i.lt ? ' · ' + fmt(i.lt, 1) + ' m total' : '') + (i.serv ? ' · ' + esc(NOME[i.serv] || '') : '') + '</small></div><div class="acts"><button type="button" class="btn s" data-ie="' + i.id + '">Editar</button><button type="button" class="btn s dn" data-ix="' + i.id + '">Excluir</button></div></div>').join('') || '<div class="empty">Nenhum implemento salvo.</div>') +
       '<div class="row" style="margin-top:12px"><button type="button" class="btn" data-x>Fechar</button><button type="button" class="btn pri" data-in>+ Novo implemento</button></div>';
   }
   async function implManage() {
@@ -1450,7 +1457,10 @@ label.ck{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:14px
   window.G14 = {
     ptVis, mkOf, svgImg, icoHtml, tileHtml, areaOf, openInfo, hitAt, vdlg, markerDlg, newMarkerAt, ui, UI, TILES,
     csBuild: () => { $('csheet').innerHTML = '<div class="ch"><b>Criar</b><button type="button" id="csX">✕</button></div>' + TILES.map((g, gi) => '<h4>' + g[0] + '</h4><div class="ctg">' + g[1].map((t, ti) => '<button type="button" data-ct="' + gi + ':' + ti + '">' + ui(t[0], 26) + '<span>' + t[1] + '</span></button>').join('') + '</div>').join(''); $('csX').onclick = () => $('csheet').close(); },
-    lpop: { get: () => lpopHtml, set: f => { lpopHtml = f; } }, lpopToggle
+    lpop: { get: () => lpopHtml, set: f => { lpopHtml = f; } }, lpopToggle,
+    // para o módulo v17 (edição de serviços)
+    coverSeg, segRanges, opAreaT, fmtDur, hudSet, recSave, replayOpen,
+    opRecalc: o => { const st = coverSeg(o.track, o.seg, o.width, 2500); o.area = st.areaU; o.areaT = st.areaT; o.dist = st.len; o.over = st.areaT > 0 ? Math.max(0, (1 - st.areaU / st.areaT) * 100) : 0; o.pq = paddocksOf(o); PASS.delete(o); JMP.delete(o); }
   };
 
   /* ---------- liga tudo ---------- */
